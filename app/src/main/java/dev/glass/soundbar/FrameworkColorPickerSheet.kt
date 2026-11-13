@@ -13,7 +13,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.zeaze.tianyinwallpaper.backdrop.Backdrop
 import com.zeaze.tianyinwallpaper.backdrop.backdrops.LayerBackdrop
-import dev.liquidglass.ios27.LiquidDialogLayer
+import dev.glass.soundbar.SettingsModalLayer as LiquidDialogLayer
 import dev.liquidglass.ios27.ios27AndroidPane
 
 /**
@@ -30,9 +30,11 @@ internal fun Ios27BottomSheetDialog(
     scrimColor: Color,
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
-    panelModifier: Modifier = Modifier,
     exportedBackdrop: LayerBackdrop? = null,
     description: String = "颜色选择器弹窗",
+    visible: Boolean = true,
+    solidColor: Color? = null,
+    exportPaintedSurface: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val glass = LocalSettingsAppearance.current.liquidGlass
@@ -43,24 +45,23 @@ internal fun Ios27BottomSheetDialog(
         bottomStart = bottomCorners.start,
         bottomEnd = bottomCorners.end,
     )
-    val surface = if (glass) {
-        if (dark) Color(0xCC2C2C2E) else Color.White.copy(alpha = 0.70f)
-    } else if (dark) Color(0xFF2C2C2E) else Color.White
+    val surface = solidColor ?: if (dark) Color(0xCC2C2C2E) else Color.White.copy(alpha = 0.70f)
 
     LiquidDialogLayer(
+        visible = visible,
         backdrop = if (glass) backdrop else null,
         onDismissRequest = onDismissRequest,
-        panelModifier = panelModifier.ios27AndroidPane(description, onDismissRequest)
+        panelModifier = Modifier.ios27AndroidPane(description, onDismissRequest)
             .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
             .fillMaxWidth()
             .height(height),
         alignment = Alignment.BottomCenter,
         shape = shape,
-        surfaceColor = surface,
-        fallbackSurface = surface,
+        solidColor = if (glass) solidColor else surface.copy(alpha = 1f),
         scrimColor = scrimColor,
         dark = dark,
         exportedBackdrop = exportedBackdrop,
+        exportPaintedSurface = exportPaintedSurface,
         modifier = modifier,
         description = description,
         content = content,

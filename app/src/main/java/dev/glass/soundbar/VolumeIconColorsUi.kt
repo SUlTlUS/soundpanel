@@ -1,7 +1,5 @@
 package dev.glass.soundbar
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -12,10 +10,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -64,24 +59,14 @@ internal fun VolumeIconColorPicker(
     var grid by rememberSaveable { mutableIntStateOf(initialColor?.let { colorPickerGridIndex(Color(it)) } ?: 75) }
     var swatch by rememberSaveable { mutableIntStateOf(if (initialColor == null) 6 else -1) }
     var opacity by rememberSaveable { mutableFloatStateOf(Color(seed).alpha) }
-    var panelHeight by remember { mutableIntStateOf(0) }
-    val visibility = remember { MutableTransitionState(false) }
-    visibility.targetState = visible
-    val transition = rememberTransition(visibility, label = "Icon color picker")
-    val progress by transition.animateFloat(
-        transitionSpec = { tween(if (targetState) 240 else 180, easing = FastOutSlowInEasing) },
-        label = "Picker slide and fade",
-    ) { if (it) 1f else 0f }
-    val mounted = visibility.currentState || visibility.targetState || !visibility.isIdle
     val dismiss = {
         if (visible) {
             if (draft != seed) onSave(draft)
             onDismiss()
         }
     }
-    BackHandler(enabled = mounted, onBack = dismiss)
-    if (!mounted) return
     Ios27ColorPickerDialog(
+        visible = visible,
         file = "12740-35184.json", backdrop = backdrop, colors = LocalIos27PageColors.current, dark = dark,
         selectedGridIndex = grid, selectedSwatchIndex = swatch, opacity = opacity,
         onGridSelected = { if (visible) { grid = it; swatch = -1 } },
@@ -89,11 +74,6 @@ internal fun VolumeIconColorPicker(
         onOpacityChange = { if (visible) opacity = it },
         initialColor = initialColor?.let(::Color),
         onColorChange = { if (visible) draft = it.toArgb() },
-        panelModifier = Modifier.graphicsLayer {
-            translationY = (1f - progress) * panelHeight
-            alpha = progress
-            compositingStrategy = CompositingStrategy.ModulateAlpha
-        }.onSizeChanged { panelHeight = it.height },
         onDismiss = dismiss,
     )
 }

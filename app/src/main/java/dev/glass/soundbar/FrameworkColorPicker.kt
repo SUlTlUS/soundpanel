@@ -511,7 +511,7 @@ internal fun Ios27ColorPickerDialog(
     onDismiss: () -> Unit,
     initialColor: Color? = null,
     onColorChange: (Color) -> Unit = {},
-    panelModifier: Modifier = Modifier,
+    visible: Boolean = true,
 ) {
     val swatches = pickerSwatches(dark)
     val leadingToolbarGlyph = rememberSceneSubtreeText(file, "Leading Button")
@@ -536,12 +536,12 @@ internal fun Ios27ColorPickerDialog(
         output.value(selectedColor.copy(alpha = opacity))
     }
     Ios27BottomSheetDialog(
+        visible = visible,
         backdrop = backdrop,
         dark = dark,
         height = 599.dp,
         scrimColor = Color.Transparent,
         onDismissRequest = onDismiss,
-        panelModifier = panelModifier,
     ) {
             Column(
                 Modifier.fillMaxSize()

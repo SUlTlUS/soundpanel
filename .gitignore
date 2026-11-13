@@ -10,6 +10,10 @@ evidence/*Helper.java
 evidence/OplusVolume*.java
 /evidence/*
 !/evidence/earphone-contract.md
+# Tool scratch space; keep evidence and release artifacts out of this directory.
+/.tmp/
+__pycache__/
+*.py[cod]
 tools/*.class
 /nul
 /.playwright-cli/

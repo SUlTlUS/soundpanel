@@ -343,15 +343,7 @@ class SoundbarModule : XposedModule() {
             }
             val view = Class.forName("com.oplus.systemui.volume.view.OplusVolumeDialogView", false, param.classLoader)
             if (DeviceProfile.current == DeviceProfile.ONEPLUS_15) {
-                val hosts = Class.forName("com.oplus.systemui.volume.view.OplusVolumeDialogView\$blurHostHelper\$1", false, param.classLoader)
-                hook(hosts.getDeclaredMethod("sideAccessoryHosts")).intercept { chain ->
-                    @Suppress("UNCHECKED_CAST")
-                    val stock = chain.proceed() as List<android.view.View>
-                    runCatching {
-                        NativeActions.materialHosts(Reflect.field(chain.thisObject!!, "this\$0")!!, stock)
-                    }.onFailure { ModuleDebugLog.e("GlassSoundbar", "Side accessory material hosts failed", it) }
-                        .getOrDefault(stock)
-                }
+                installAccessoryHostsHook(view)
                 val platform = Class.forName("com.oplusos.systemui.common.blurability.platformblur.PlatformBlurDrawable", false, param.classLoader)
                 hook(platform.getDeclaredMethod("draw", android.graphics.Canvas::class.java)).intercept { chain ->
                     NativeMaterial.beforePlatformDraw(chain.thisObject!!, chain.getArg(0) as android.graphics.Canvas)
@@ -388,11 +380,14 @@ class SoundbarModule : XposedModule() {
                     }
                 }
                 val slider = Class.forName("com.oplus.systemui.volume.OplusVolumeSeekBar", false, param.classLoader)
-                slider.declaredMethods.filter { it.name == "ensureProgressPlatformBlur" }.forEach { method ->
+                slider.declaredMethods.filter {
+                    (it.name == "ensureProgressPlatformBlur" || it.name == "assignProgressPlatformBlur") &&
+                        it.parameterCount == 0
+                }.forEach { method ->
                     hook(method).intercept { chain ->
                         val result = chain.proceed()
                         runCatching { NativeVolumeSurface.bindSlider(chain.thisObject as android.view.View) }
-                            .onFailure { ModuleDebugLog.e("GlassSoundbar", "Progress material binding failed", it) }
+                            .onFailure { ModuleDebugLog.e("GlassSoundbar", "Volume bar material binding failed", it) }
                         result
                     }
                 }
@@ -516,5 +511,30 @@ class SoundbarModule : XposedModule() {
             }
             hookLog(Log.INFO, "GlassSoundbar", "Native-only volume hooks installed; no overlay or simulated controls")
         } catch (t: Throwable) { hookLog(Log.ERROR, "GlassSoundbar", "Stock panel retained", t) }
+    }
+
+    private fun installAccessoryHostsHook(view: Class<*>) {
+        runCatching {
+            val loader = view.classLoader
+            // R8 merged the host into a different synthetic class in the newer ROM.
+            val hosts = sequenceOf("\$blurHostHelper\$1", "\$initODICaptionsH\$1").firstNotNullOfOrNull { suffix ->
+                runCatching {
+                    val type = Class.forName(view.name + suffix, false, loader)
+                    val owner = type.getDeclaredField("this\$0").apply { isAccessible = true }
+                    val method = type.getDeclaredMethod("sideAccessoryHosts")
+                    check(owner.type == view && List::class.java.isAssignableFrom(method.returnType))
+                    method to owner
+                }.getOrNull()
+            } ?: error("Native side accessory host contract missing")
+            val (method, owner) = hosts
+            hook(method).intercept { chain ->
+                @Suppress("UNCHECKED_CAST")
+                val stock = chain.proceed() as List<android.view.View>
+                runCatching {
+                    NativeActions.materialHosts(owner.get(chain.thisObject)!!, stock)
+                }.onFailure { ModuleDebugLog.e("GlassSoundbar", "Side accessory material hosts failed", it) }
+                    .getOrDefault(stock)
+            }
+        }.onFailure { hookLog(Log.WARN, "GlassSoundbar", "Side accessory material host hook unavailable", it) }
     }
 }

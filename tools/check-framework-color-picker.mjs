@@ -91,27 +91,30 @@ for (const windowWidth of [320, 360, 393, 402, 600]) {
 }
 assert.equal(402 - 2 * 8 - 2 * 16 - 105, 249, 'Preserve original preset geometry at framework reference width');
 picker = picker.replace('\ninternal fun colorPickerGridIndex(color: Color): Int = PickerGridColors.indexOf(color.copy(alpha = 1f))\n', '');
-picker = picker.replace('    initialColor: Color? = null,\n    onColorChange: (Color) -> Unit = {},\n    panelModifier: Modifier = Modifier,\n', '');
+picker = picker.replace('    initialColor: Color? = null,\n    onColorChange: (Color) -> Unit = {},\n', '');
 picker = picker.replace('mutableStateOf(initialColor?.copy(alpha = 1f))', 'mutableStateOf<Color?>(null)');
 picker = picker.replace('    // Business output only; the framework\'s visual tree remains unchanged.\n    val output = rememberUpdatedState(onColorChange)\n    androidx.compose.runtime.LaunchedEffect(selectedColor, opacity) {\n        output.value(selectedColor.copy(alpha = opacity))\n    }\n', '');
 assert.ok(picker.includes('scrimColor = Color.Transparent'), 'Modal backdrop must remain undimmed');
 picker = picker.replace('    Ios27BottomSheetDialog(\n',
     '    val dimColor = Color(0xFF29293A).copy(alpha = if (dark) 0.52f else 0.23f)\n\n    Ios27BottomSheetDialog(\n');
 picker = picker.replace('scrimColor = Color.Transparent', 'scrimColor = dimColor');
-picker = picker.replace('        panelModifier = panelModifier,\n', '');
 assert.equal(picker, source, 'Picker must match framework except state/output/animation hooks, Chinese labels and responsive preset width');
 let sheet = port('FrameworkColorPickerSheet.kt');
-sheet = sheet.replace('    panelModifier: Modifier = Modifier,\n', '');
 assert.ok(!sheet.includes('NativeColorPickerSheet'), 'Color picker must stay on the framework sheet');
 sheet = sheet.replace('    val glass = LocalSettingsAppearance.current.liquidGlass\n', '');
-sheet = sheet.replace(`    val surface = if (glass) {
-        if (dark) Color(0xCC2C2C2E) else Color.White.copy(alpha = 0.70f)
-    } else if (dark) Color(0xFF2C2C2E) else Color.White`,
-    '    val surface = if (dark) Color(0xCC2C2C2E) else Color.White.copy(alpha = 0.70f)');
 assert.ok(sheet.includes('backdrop = if (glass) backdrop else null'), 'Disabled glass must use the framework solid fallback');
 sheet = sheet.replace('backdrop = if (glass) backdrop else null', 'backdrop = backdrop');
-sheet = sheet.replace('panelModifier = panelModifier.ios27AndroidPane', 'panelModifier = Modifier.ios27AndroidPane');
-assert.equal(sheet, original('Ios27ColorPickerSheetSurface.kt'), 'Sheet geometry/material must match framework');
+assert.ok(sheet.includes('solidColor = if (glass) solidColor else surface.copy(alpha = 1f)'),
+    'Disabled glass must use an opaque framework surface');
+sheet = sheet.replace('solidColor = if (glass) solidColor else surface.copy(alpha = 1f)', 'solidColor = solidColor');
+// The app adapter delegates directly to GlassModal/GlassModalSurface rather than the sample adapter.
+const frameworkSheet = original('Ios27ColorPickerSheetSurface.kt')
+    .replace('import dev.liquidglass.sample.Ios26ModalLayer as LiquidDialogLayer',
+        'import dev.glass.soundbar.SettingsModalLayer as LiquidDialogLayer')
+    .replace('        transition = dev.liquidglass.GlassModalTransition.BottomSheet,\n', '')
+    .replace('        solidSurface = solidColor != null,\n', '')
+    .replace('        surfaceColor = surface,\n        fallbackSurface = surface,\n', '        solidColor = solidColor,\n');
+assert.equal(sheet, frameworkSheet, 'Sheet geometry and exported material must match framework');
 for (const [local, upstream] of [
     ['FrameworkSceneGlyphs.kt', 'SceneGlyphs.kt'],
     ['FrameworkColorPickerBehavior.kt', 'AndroidColorPickerBehavior.kt'],

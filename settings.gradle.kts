@@ -3,8 +3,20 @@ pluginManagement {
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories { google(); mavenCentral() }
+    repositories {
+        exclusiveContent {
+            forRepository {
+                maven {
+                    name = "LiquidGlassDistribution"
+                    url = uri(providers.gradleProperty("liquidglassRepo")
+                        .getOrElse("C:/IDE/Android/liquidglass_sketch/dist/maven"))
+                }
+            }
+            filter { includeGroup("dev.liquidglass") }
+        }
+        google()
+        mavenCentral()
+    }
 }
 rootProject.name = "GlassSoundbar"
-include(":app", ":liquidglass")
-project(":liquidglass").projectDir = file("C:/IDE/Android/liquidglass_sketch/liquidglass")
+include(":app")

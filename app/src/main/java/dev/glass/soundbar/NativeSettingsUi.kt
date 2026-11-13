@@ -17,6 +17,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.liquidglass.coloros17.ColorOs17NavigationItem
@@ -141,6 +142,7 @@ internal fun NativeSettingsSlider(title: String, value: Float, onChange: (Float)
 internal fun NativeSettingsTabBar(selected: Int, onSelected: (Int) -> Unit, onRestart: () -> Unit, modifier: Modifier) {
     val session = LocalSettingsAppearance.current.native!!
     val host = LocalContext.current
+    val resources = LocalResources.current
     val select = rememberUpdatedState(onSelected)
     val restart = rememberUpdatedState(onRestart)
     // Navigation already contributes 16dp on each side; the circular action has none.
@@ -150,7 +152,7 @@ internal fun NativeSettingsTabBar(selected: Int, onSelected: (Int) -> Unit, onRe
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
         NativeSettingsControl(session, Modifier.weight(1f, fill = false).wrapContentHeight(), create = {
             session.createNavigation(SettingsTab.entries.mapIndexed { index, tab ->
-                ColorOs17NavigationItem(index + 1, tab.label, host.getDrawable(tab.icon))
+                ColorOs17NavigationItem(index + 1, tab.label, resources.getDrawable(tab.icon, host.theme))
             }, selected + 1) { select.value(it - 1) }
         }, update = { view ->
             session.updateNavigation(view, selected + 1).map {
@@ -158,7 +160,7 @@ internal fun NativeSettingsTabBar(selected: Int, onSelected: (Int) -> Unit, onRe
             }
         })
         NativeSettingsControl(session, Modifier.size(62.dp), create = {
-            session.createFloatingActionButton("重启作用域", host.getDrawable(R.drawable.ic_restart_scope)!!) { restart.value() }
+            session.createFloatingActionButton("重启作用域", resources.getDrawable(R.drawable.ic_restart_scope, host.theme)) { restart.value() }
         })
     }
 }

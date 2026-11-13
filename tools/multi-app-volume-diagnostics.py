@@ -5,15 +5,18 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import tempfile
 import time
 import uuid
 
 parser = argparse.ArgumentParser()
 parser.add_argument("serial")
 parser.add_argument("action", choices=["debug", "restore", "capture"])
-parser.add_argument("--output", default="evidence/multi-app-volume-toggle/runtime-20261017")
+parser.add_argument("--output", default="evidence/multi-app-volume-toggle/runtime-20261017",
+                    help="Output/state directory relative to the repository root; reuse it for restore")
 args = parser.parse_args()
-output = Path(args.output)
+root = Path(__file__).resolve().parents[1]
+output = root / args.output
 output.mkdir(parents=True, exist_ok=True)
 
 
@@ -47,14 +50,16 @@ if args.action in ("debug", "restore"):
     if count != 1:
         raise RuntimeError("Expected exactly one logging preference")
     scratch = "/data/local/tmp/soundbar-diagnostic-" + uuid.uuid4().hex + ".xml"
-    local = output / ("temporary-" + uuid.uuid4().hex + ".xml")
-    try:
-        local.write_bytes(updated)
-        adb("push", str(local), scratch)
-        shell("cat " + scratch + " > " + prefs, root=True)
-    finally:
-        shell("rm -f " + scratch)
-        local.unlink(missing_ok=True)
+    scratch_root = root / ".tmp"
+    scratch_root.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="volume-diagnostics-", dir=scratch_root) as temporary:
+        local = Path(temporary) / "panel.xml"
+        try:
+            local.write_bytes(updated)
+            adb("push", str(local), scratch)
+            shell("cat " + scratch + " > " + prefs, root=True)
+        finally:
+            shell("rm -f " + scratch)
     shell("am start -W -n dev.glass.soundbar/.Launcher")
     time.sleep(1)
     if args.action == "restore":

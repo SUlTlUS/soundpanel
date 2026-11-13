@@ -12,11 +12,10 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.Icon
 import androidx.compose.material.MaterialTheme
@@ -24,19 +23,15 @@ import androidx.compose.material.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.zeaze.tianyinwallpaper.backdrop.Backdrop
-import com.zeaze.tianyinwallpaper.catalog.components.LiquidBottomTab
-import com.zeaze.tianyinwallpaper.catalog.components.LiquidBottomTabsRegular
-import com.zeaze.tianyinwallpaper.catalog.components.LiquidBottomTabsStyle
-import com.zeaze.tianyinwallpaper.catalog.components.LiquidButton
-import com.zeaze.tianyinwallpaper.catalog.components.LiquidButtonStyle
+import dev.liquidglass.GlassTab
+import dev.liquidglass.GlassTabBar
+import dev.liquidglass.GlassTabBarDefaults
+import dev.liquidglass.GlassTabBarPreset
 import dev.liquidglass.ios27.LocalIos27PageColors
 import kotlin.math.roundToInt
 
@@ -46,7 +41,7 @@ internal enum class SettingsTab(val label: String, val title: String, val icon: 
     SETTINGS("设置", "设置", R.drawable.ic_tab_settings),
 }
 
-/** Framework splitSearch geometry; the accessory shares the track's glass material. */
+/** Public framework tab bar; the independent action shares its backdrop and theme. */
 @Composable
 internal fun SettingsTabBar(
     selectedTabIndex: Int,
@@ -61,60 +56,30 @@ internal fun SettingsTabBar(
         return
     }
     val colors = LocalIos27PageColors.current
-    val baseColor = if (isLightTheme) Color(0xFFFAFAFA) else Color(0xFF121212)
-    val style = LiquidBottomTabsStyle.default(isLightTheme).copy(
+    GlassTabBar(
+        items = SettingsTab.entries.map { tab -> GlassTab(tab.label) },
+        selectedIndex = selectedTabIndex,
+        onSelectedIndexChange = onTabSelected,
+        backdrop = backdrop,
+        darkTheme = !isLightTheme,
         accentColor = colors.accent,
-        containerColor = baseColor.copy(alpha = 0.63f),
-        fallbackContainerColor = baseColor.copy(alpha = 0.90f),
-        trackHeight = 62.dp, indicatorHeight = 54.dp,
-        trackBlurRadius = 2.dp,
-        indicatorLensWidth = 7.dp,
-        indicatorLensHeight = 9.8.dp,
-        indicatorInnerShadowRadius = 8.dp,
-        hiddenContentPressedScale = 1.2f,
-    )
-    Row(
-        modifier = modifier.height(style.trackHeight),
-        horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
-        verticalAlignment = Alignment.Top,
-    ) {
-        LiquidBottomTabsRegular(
-            selectedTabIndex = { selectedTabIndex },
-            onTabSelected = onTabSelected,
-            backdrop = backdrop,
-            tabsCount = SettingsTab.entries.size,
-            isLightTheme = isLightTheme,
-            itemWidth = 94.dp,
-            itemSpacing = (-8).dp,
-            style = style,
-        ) {
-            SettingsTab.entries.forEachIndexed { index, tab ->
-                LiquidBottomTab(
-                    onClick = { onTabSelected(index) },
-                    modifier = Modifier.semantics { selected = selectedTabIndex == index },
-                ) {
-                    val tint = if (selectedTabIndex == index) colors.accent else colors.secondaryLabel
-                    Icon(painterResource(tab.icon), contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
-                    Text(tab.label, color = tint, style = MaterialTheme.typography.body1)
-                }
+        modifier = modifier.widthIn(max = 360.dp).fillMaxWidth(),
+        preset = GlassTabBarPreset.Standard,
+        layout = GlassTabBarDefaults.layout(GlassTabBarPreset.Standard, showSearchButton = true),
+        fontFamily = FontFamily.SansSerif,
+        searchItem = GlassTab("重启作用域") { iconModifier, _, _ ->
+            Icon(RestartIcon, contentDescription = null, tint = colors.label, modifier = iconModifier.size(24.dp))
+        },
+        onSearchClick = onRestart,
+        itemContent = { index, _, selected ->
+            val tab = SettingsTab.entries[index]
+            val tint = if (selected) colors.accent else colors.secondaryLabel
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(painterResource(tab.icon), contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
+                Text(tab.label, color = tint, style = MaterialTheme.typography.body1)
             }
-        }
-        LiquidButton(
-            onClick = onRestart,
-            backdrop = backdrop,
-            surfaceColor = style.containerColor,
-            style = LiquidButtonStyle.Default.copy(
-                height = style.trackHeight,
-                blurRadius = style.trackBlurRadius,
-                lensRadiusX = style.trackLensRadius,
-                lensRadiusY = style.trackLensRadius,
-            ),
-            modifier = Modifier.size(62.dp).semantics { contentDescription = "重启作用域" },
-            contentPadding = PaddingValues(0.dp),
-        ) {
-            Icon(RestartIcon, contentDescription = null, tint = colors.label, modifier = Modifier.size(24.dp))
-        }
-    }
+        },
+    )
 }
 
 private val tabSettleInterpolator = OvershootInterpolator(1.1f)

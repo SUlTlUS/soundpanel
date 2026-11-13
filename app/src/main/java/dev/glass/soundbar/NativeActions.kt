@@ -90,6 +90,7 @@ internal object NativeActions {
         val item = controls.getOrPut(container) { create(native, container) }
         val continuing = !item.dismissing && item.actions.any { it.frame.visibility != View.GONE }
         item.settings = settings
+        if (item.dismissing) item.headset = null
         item.dismissing = false
         if (settings.headsetButton) item.earphoneModes?.start() else {
             item.earphoneModes?.stop()
@@ -99,20 +100,22 @@ internal object NativeActions {
         // siblings in its parent rail, so the stock More button keeps its own
         // ColorOS material/background/click handling intact.
         refresh(item)
+        updateHeadset(item)
         if (continuing) {
             applyStockVisualState(item)
         } else {
             item.actions.forEachIndexed { index, action ->
                 val visible = shouldShowAction(item, index)
+                val interactive = visible && canActivateAction(item, index)
                 action.frame.animate().cancel()
                 action.frame.alpha = 1f
                 action.frame.scaleX = 1f
                 action.frame.scaleY = 1f
                 action.frame.translationX = 0f
                 action.frame.translationY = 0f
-                action.frame.isClickable = visible
-                action.frame.isFocusable = visible
-                action.frame.isEnabled = visible
+                action.frame.isClickable = interactive
+                action.frame.isFocusable = interactive
+                action.frame.isEnabled = interactive
                 action.frame.visibility = if (visible) View.VISIBLE else View.GONE
             }
         }
@@ -120,9 +123,13 @@ internal object NativeActions {
             runCatching {
                 val helper = Reflect.field(native, "blurHostHelper")!!
                 val root = Reflect.field(native, "mDialogView") as View
+                val bind = helper.javaClass.methods.firstOrNull {
+                    (it.name == "bindSideAccessory" || it.name == "assignSideAccessoryBackground") &&
+                        it.parameterTypes.contentEquals(arrayOf(View::class.java, View::class.java))
+                } ?: error("Native side accessory background binder missing")
                 item.actions.forEach { action ->
                     if (!continuing || action.frame.background == null) {
-                        Reflect.call(helper, "assignSideAccessoryBackground", root, action.frame)
+                        bind.invoke(helper, root, action.frame)
                     }
                 }
                 refreshButtonEffects(native)
@@ -348,21 +355,11 @@ internal object NativeActions {
             }
         }
         result.earphoneModes = EarphoneModes(context) { state ->
-            if (result.dismissing) return@EarphoneModes
-            val previous = result.headset
+            if (result.dismissing || state == result.headset) return@EarphoneModes
             result.headset = state
-            if (state != null && state != previous) {
-                val action = result.actions[2]
-                update(action, state.title, state.icon, false, native)
-                val nextMode = state.next(result.settings.headsetModes)
-                action.icon.contentDescription = if (state.pending) "${state.title}，切换中" else
-                    if (nextMode != null && nextMode != state.mode) "${state.title}，点按切换为${EarphoneModes.title(nextMode)}" else state.title
-                action.frame.contentDescription = action.icon.contentDescription
-            }
-            if (state != previous) {
-                applyStockVisualState(result)
-                forceTouchableRegionRefresh(native)
-            }
+            updateHeadset(result)
+            applyStockVisualState(result)
+            forceTouchableRegionRefresh(native)
         }
         ModuleDebugLog.i(
             "GlassSoundbar",
@@ -411,7 +408,8 @@ internal object NativeActions {
             // Release the injected hit area as soon as the stock control starts
             // leaving its fully-visible state. Waiting until alpha is almost gone
             // keeps the old touchable region alive through most of the retract anim.
-            val interactive = stockVisible && reference.alpha >= 0.999f && !item.dismissing
+            val interactive = stockVisible && reference.alpha >= 0.999f && !item.dismissing &&
+                canActivateAction(item, index)
             if (action.frame.isEnabled != interactive) touchStateChanged = true
             action.frame.isClickable = interactive
             action.frame.isFocusable = interactive
@@ -464,13 +462,21 @@ internal object NativeActions {
             else -> item.settings.headsetButton
         }
         if (!enabled) return false
-        if (index == 2 && item.headset?.next(item.settings.headsetModes) == null) return false
         val landscape = item.container.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        return if (landscape) {
-            index == 2 && item.headset != null
-        } else {
-            index != 2 || item.headset != null
-        }
+        return if (index == 2) item.headset != null else !landscape
+    }
+
+    private fun canActivateAction(item: Controls, index: Int): Boolean =
+        index != 2 || item.headset?.next(item.settings.headsetModes) != null
+
+    private fun updateHeadset(item: Controls) {
+        val state = item.headset ?: return
+        val action = item.actions[2]
+        update(action, state.title, state.icon, false, item.native)
+        val nextMode = state.next(item.settings.headsetModes)
+        val description = if (nextMode == null) state.title else "${state.title}，点按切换为${EarphoneModes.title(nextMode)}"
+        action.icon.contentDescription = description
+        action.frame.contentDescription = description
     }
 
     private fun refresh(item: Controls) {

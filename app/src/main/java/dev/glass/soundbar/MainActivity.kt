@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.Text
 import androidx.compose.material.Icon
@@ -48,7 +49,10 @@ import dev.liquidglass.ios27.Ios27PageHeader
 import dev.liquidglass.ios27.Ios27PageSurface
 import dev.liquidglass.ios27.Ios27PageTheme
 import dev.liquidglass.ios27.LocalIos27PageColors
-import dev.liquidglass.ios27.Ios27SliderRow
+import dev.liquidglass.GlassSlider
+import dev.liquidglass.GlassSwitch
+import dev.liquidglass.GlassTheme
+import dev.liquidglass.GlassStandard
 import dev.liquidglass.ios27.ios27PressedClickable
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -58,15 +62,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import com.zeaze.tianyinwallpaper.backdrop.backdrops.rememberCanvasBackdrop
-import com.zeaze.tianyinwallpaper.catalog.components.LiquidToggle
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.toggleableState
-import androidx.compose.ui.state.ToggleableState
 import kotlinx.coroutines.delay
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -97,6 +95,8 @@ private fun ActivationPage(activity: MainActivity) {
     var active by remember { mutableStateOf(ActivationStatus.isReady()) }
     var settings by remember { mutableStateOf(PanelSettings.local(context)) }
     var launcherVisible by remember { mutableStateOf(LauncherIcon.isVisible(context)) }
+    var panelAdjustment by rememberSaveable { mutableStateOf(PanelAdjustment.TONE) }
+    var panelInspectorVisible by rememberSaveable { mutableStateOf(false) }
     var logInspectorVisible by rememberSaveable { mutableStateOf(false) }
     var iconColorStream by rememberSaveable { mutableIntStateOf(0) }
     var iconColorVisible by rememberSaveable { mutableStateOf(false) }
@@ -160,10 +160,7 @@ private fun ActivationPage(activity: MainActivity) {
         )
     }
 
-    Ios27PageTheme(
-        darkTheme = dark,
-        surface = Ios27PageSurface.Grouped,
-    ) {
+    SettingsPageTheme(dark) {
         SettingsPageScaffold(
             scrollState = when (tab) {
                 0 -> panelScroll
@@ -175,6 +172,17 @@ private fun ActivationPage(activity: MainActivity) {
             selectedTabIndex = tab,
             onTabSelected = onTabSelected,
             modalContent = { backdrop ->
+                SettingsInspector(
+                    title = panelAdjustment.title,
+                    visible = panelInspectorVisible,
+                    dark = dark,
+                    backdrop = backdrop,
+                    onDismiss = { panelInspectorVisible = false },
+                ) {
+                    androidx.compose.runtime.key(panelAdjustment) {
+                        PanelAdjustmentControls(panelAdjustment, settings, ::saveSettings)
+                    }
+                }
                 androidx.compose.runtime.key(iconColorRequest) {
                     val stream = VolumeIconStream.entries[iconColorStream]
                     VolumeIconColorPicker(
@@ -207,6 +215,14 @@ private fun ActivationPage(activity: MainActivity) {
                 ) {
                     Ios27PageHeader(SettingsTab.entries[page].title, compact = false)
                     if (page == 0) {
+                        Ios27ListSection(title = "调节参数") {
+                            SettingsListRows(PanelAdjustment.entries) { adjustment ->
+                                Ios27ListRow(title = adjustment.title, onClick = {
+                                    panelAdjustment = adjustment
+                                    panelInspectorVisible = true
+                                })
+                            }
+                        }
                         AppearanceSection(settings, ::saveSettings)
                         VolumeIconColorSection(settings, onReset = {
                             saveSettings(settings.copy(mediaIconColor = null, ringerIconColor = null,
@@ -306,8 +322,96 @@ private fun ActivationPage(activity: MainActivity) {
     }
 }
 
+@Composable
+private fun SettingsPageTheme(dark: Boolean, content: @Composable () -> Unit) {
+    Ios27PageTheme(darkTheme = dark, surface = Ios27PageSurface.Grouped) {
+        val colors = LocalIos27PageColors.current
+        GlassTheme(standard = GlassStandard.Ios27, darkTheme = dark,
+            accentColor = colors.accent, backgroundColor = colors.page, content = content)
+    }
+}
+
 private enum class MaintenanceRow { STATUS, ENABLED, ICON }
+private enum class PanelAdjustment(val title: String) {
+    TONE("底色"),
+    RADIUS("圆角"),
+    LENGTH("长度"),
+    POSITION("垂直位置"),
+}
+
 private data class SwitchSetting(val title: String, val checked: Boolean, val onCheckedChange: (Boolean) -> Unit)
+
+@Composable
+private fun PanelAdjustmentControls(
+    adjustment: PanelAdjustment,
+    settings: PanelSettings,
+    onChange: (PanelSettings) -> Unit,
+) {
+    // Dragging only recomposes this group. Persist once on release instead of
+    // blocking every drag frame with preferences, LSPosed IPC and notifyChange.
+    var tone by remember(settings.tone) { mutableStateOf(settings.tone) }
+    var darkTone by remember(settings.darkTone) { mutableStateOf(settings.darkTone) }
+    var radiusScale by remember(settings.radiusScale) { mutableStateOf(settings.radiusScale) }
+    var lengthScale by remember(settings.lengthScale) { mutableStateOf(settings.lengthScale) }
+    var portraitPosition by remember(settings.portraitPosition) { mutableStateOf(settings.portraitPosition) }
+    var landscapePosition by remember(settings.landscapePosition) { mutableStateOf(settings.landscapePosition) }
+    when (adjustment) {
+        PanelAdjustment.TONE -> Ios27ListSection {
+            SettingsListRows(listOf(false, true)) { dark ->
+                if (dark) {
+                    SettingsSlider(
+                        title = "深色模式底色", value = (darkTone + 1f) / 2f,
+                        onValueChange = { darkTone = it * 2f - 1f },
+                        onValueChangeFinished = { onChange(settings.copy(darkTone = darkTone)) },
+                        onReset = { darkTone = 0f; onChange(settings.copy(darkTone = 0f)) },
+                    )
+                } else {
+                    SettingsSlider(
+                        title = "浅色模式底色", value = (tone + 1f) / 2f,
+                        onValueChange = { tone = it * 2f - 1f },
+                        onValueChangeFinished = { onChange(settings.copy(tone = tone)) },
+                        onReset = { tone = 0f; onChange(settings.copy(tone = 0f)) },
+                    )
+                }
+            }
+        }
+        PanelAdjustment.RADIUS -> Ios27ListSection {
+            SettingsSlider(
+                title = "面板圆角", value = radiusScale, defaultValue = 1f,
+                onValueChange = { radiusScale = it },
+                onValueChangeFinished = { onChange(settings.copy(radiusScale = radiusScale)) },
+                onReset = { radiusScale = 1f; onChange(settings.copy(radiusScale = 1f)) },
+            )
+        }
+        PanelAdjustment.LENGTH -> Ios27ListSection {
+            SettingsSlider(
+                title = "音量条长度", value = ((lengthScale - 1f) / 0.4f + 0.5f).coerceIn(0f, 1f),
+                onValueChange = { lengthScale = 1f + (it - 0.5f) * 0.4f },
+                onValueChangeFinished = { onChange(settings.copy(lengthScale = lengthScale)) },
+                onReset = { lengthScale = 1f; onChange(settings.copy(lengthScale = 1f)) },
+            )
+        }
+        PanelAdjustment.POSITION -> Ios27ListSection {
+            SettingsListRows(listOf(false, true)) { landscape ->
+                if (landscape) {
+                    SettingsSlider(
+                        title = "横屏垂直位置", value = (landscapePosition + 1f) / 2f,
+                        onValueChange = { landscapePosition = it * 2f - 1f },
+                        onValueChangeFinished = { onChange(settings.copy(landscapePosition = landscapePosition)) },
+                        onReset = { landscapePosition = 0f; onChange(settings.copy(landscapePosition = 0f)) },
+                    )
+                } else {
+                    SettingsSlider(
+                        title = "竖屏垂直位置", value = (portraitPosition + 1f) / 2f,
+                        onValueChange = { portraitPosition = it * 2f - 1f },
+                        onValueChangeFinished = { onChange(settings.copy(portraitPosition = portraitPosition)) },
+                        onReset = { portraitPosition = 0f; onChange(settings.copy(portraitPosition = 0f)) },
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun AppearanceSection(settings: PanelSettings, onChange: (PanelSettings) -> Unit) {
@@ -317,68 +421,6 @@ private fun AppearanceSection(settings: PanelSettings, onChange: (PanelSettings)
         while (settings.hideMultiAppVolume) {
             gameScopeReady = ActivationStatus.hasGameScope()
             delay(2_000L)
-        }
-    }
-    // Dragging only recomposes this group. Persist once on release instead of
-    // blocking every drag frame with preferences, LSPosed IPC and notifyChange.
-    var tone by remember(settings.tone) { mutableStateOf(settings.tone) }
-    var darkTone by remember(settings.darkTone) { mutableStateOf(settings.darkTone) }
-    var radiusScale by remember(settings.radiusScale) { mutableStateOf(settings.radiusScale) }
-    var lengthScale by remember(settings.lengthScale) { mutableStateOf(settings.lengthScale) }
-    var portraitPosition by remember(settings.portraitPosition) { mutableStateOf(settings.portraitPosition) }
-    var landscapePosition by remember(settings.landscapePosition) { mutableStateOf(settings.landscapePosition) }
-    Ios27ListSection(title = "底色") {
-        SettingsListRows(listOf(false, true)) { dark ->
-            if (dark) {
-                SettingsSlider(
-                    title = "深色模式底色", value = (darkTone + 1f) / 2f,
-                    onValueChange = { darkTone = it * 2f - 1f },
-                    onValueChangeFinished = { onChange(settings.copy(darkTone = darkTone)) },
-                    onReset = { darkTone = 0f; onChange(settings.copy(darkTone = 0f)) },
-                )
-            } else {
-                SettingsSlider(
-                    title = "浅色模式底色", value = (tone + 1f) / 2f,
-                    onValueChange = { tone = it * 2f - 1f },
-                    onValueChangeFinished = { onChange(settings.copy(tone = tone)) },
-                    onReset = { tone = 0f; onChange(settings.copy(tone = 0f)) },
-                )
-            }
-        }
-    }
-    Ios27ListSection(title = "圆角") {
-        SettingsSlider(
-            title = "面板圆角", value = radiusScale, defaultValue = 1f,
-            onValueChange = { radiusScale = it },
-            onValueChangeFinished = { onChange(settings.copy(radiusScale = radiusScale)) },
-            onReset = { radiusScale = 1f; onChange(settings.copy(radiusScale = 1f)) },
-        )
-    }
-    Ios27ListSection(title = "长度") {
-        SettingsSlider(
-            title = "音量条长度", value = ((lengthScale - 1f) / 0.4f + 0.5f).coerceIn(0f, 1f),
-            onValueChange = { lengthScale = 1f + (it - 0.5f) * 0.4f },
-            onValueChangeFinished = { onChange(settings.copy(lengthScale = lengthScale)) },
-            onReset = { lengthScale = 1f; onChange(settings.copy(lengthScale = 1f)) },
-        )
-    }
-    Ios27ListSection(title = "垂直位置") {
-        SettingsListRows(listOf(false, true)) { landscape ->
-            if (landscape) {
-                SettingsSlider(
-                    title = "横屏垂直位置", value = (landscapePosition + 1f) / 2f,
-                    onValueChange = { landscapePosition = it * 2f - 1f },
-                    onValueChangeFinished = { onChange(settings.copy(landscapePosition = landscapePosition)) },
-                    onReset = { landscapePosition = 0f; onChange(settings.copy(landscapePosition = 0f)) },
-                )
-            } else {
-                SettingsSlider(
-                    title = "竖屏垂直位置", value = (portraitPosition + 1f) / 2f,
-                    onValueChange = { portraitPosition = it * 2f - 1f },
-                    onValueChangeFinished = { onChange(settings.copy(portraitPosition = portraitPosition)) },
-                    onReset = { portraitPosition = 0f; onChange(settings.copy(portraitPosition = 0f)) },
-                )
-            }
         }
     }
     Ios27ListSection(title = "显示") {
@@ -439,8 +481,11 @@ private fun SettingsSlider(
         if (LocalSettingsAppearance.current.native != null) {
             NativeSettingsSlider(title, value, onValueChange, onValueChangeFinished)
         } else {
-            Ios27SliderRow(
-                label = title, value = value, showLabel = false,
+            val backdrop = rememberCanvasBackdrop { drawRect(colors.group) }
+            GlassSlider(
+                value = value, backdrop = backdrop,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = Ios27Tokens.RowPadding.dp)
+                    .heightIn(min = Ios27Tokens.RowHeight.dp).semantics { contentDescription = title },
                 onValueChange = onValueChange, onValueChangeFinished = onValueChangeFinished,
             )
         }
@@ -485,16 +530,13 @@ private fun SettingSwitchRow(title: String, checked: Boolean, onCheckedChange: (
     val backdrop = rememberCanvasBackdrop { drawRect(colors.group) }
     val light = colors.page != Ios27Tokens.PageDark
     Ios27ListRow(title, trailing = {
-        LiquidToggle(
-            selected = { checked },
-            onSelect = onCheckedChange,
+        GlassSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
             backdrop = backdrop,
-            isLightTheme = light,
+            darkTheme = !light,
             modifier = Modifier.semantics {
                 contentDescription = title
-                role = Role.Switch
-                toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
-                onClick { onCheckedChange(!checked); true }
             },
         )
     })

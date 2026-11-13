@@ -21,9 +21,9 @@ Recovered from this phone's SystemUI.apk and /product/priv-app/MyDevices/MyDevic
 - call(base URI, "melody_method_noise_reduction", null, {name, address, type}) requests a change.
 - NoiseReductionDetailTile: 1=off, 5=ANC, 10=adaptive, 2=transparency, ordered [1,5,10,2] and filtered by supports.
 
-Module reads both sources asynchronously while the stock volume rail is visible. It never infers
-support from a Bluetooth device name. An accepted request gets immediate pending feedback; stable
-readback confirms it. Rapid taps advance from the last requested mode, while old cache reports are
-ignored during the acknowledgement window. After timeout the UI follows the real readback again.
+Module reads both sources asynchronously when the stock volume rail opens and while it is visible.
+The button shows the reported mode even if the user excluded it from the cycle. Every tap rereads the
+active device and mode, then picks the next supported, selected mode. If the current mode is outside
+that cycle, the first selected, supported mode is used. The icon updates from readback.
 Icons use the stock neutral tint, including active modes.
 No Bluetooth raw packets, imported vendor UI, or new overlay windows are used.

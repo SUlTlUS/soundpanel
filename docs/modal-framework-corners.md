@@ -1,5 +1,7 @@
 # 同步框架的模态面板圆角修复
 
+> 这是 2026-10-17 的历史接入记录。1.2.5 已迁移至 LiquidGlass UI 2.0.1 Maven 依赖和公开模态 API，当前绘制链与验证范围见 [UI 框架升级说明](ui-framework-2.0.1.md)。
+
 日期：2026-10-17。依据框架 `C:/IDE/Android/liquidglass_sketch/docs/glass-panel-corners.md`。
 
 ## 接入范围

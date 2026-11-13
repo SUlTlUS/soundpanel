@@ -10,7 +10,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
-import android.os.SystemClock
 import org.json.JSONArray
 
 internal enum class EarphoneMode(val code: Int, val bit: Int, val title: String) {
@@ -26,15 +25,14 @@ internal enum class EarphoneMode(val code: Int, val bit: Int, val title: String)
 internal class EarphoneModes(context: Context, private val changed: (State?) -> Unit) {
     data class State(
         val name: String, val address: String, val mode: Int, val supported: List<Int>,
-        val airpods: Boolean = false, val pending: Boolean = false
+        val airpods: Boolean = false,
     ) {
-        val next: Int get() = supported[(supported.indexOf(mode) + 1) % supported.size]
         fun next(selectedModes: Int): Int? {
             val modes = supported.filter { code ->
                 EarphoneMode.entries.any { it.code == code && selectedModes and it.bit != 0 }
             }
             if (modes.isEmpty()) return null
-            return modes[(modes.indexOf(mode) + 1) % modes.size]
+            return modes[(modes.indexOf(mode) + 1) % modes.size].takeIf { it != mode }
         }
         val title: String get() = title(mode)
         val icon: String get() = when (mode) {
@@ -69,14 +67,6 @@ internal class EarphoneModes(context: Context, private val changed: (State?) -> 
     @Volatile private var running = false
     private var registered = false
     private var lastPublished: State? = null
-    // Worker-thread state only. Vendor setters update their cache before the
-    // earbud acknowledgement; a late old-mode report must not repaint the icon.
-    private var confirmed: State? = null
-    private var candidate: State? = null
-    private var candidateSince = 0L
-    private var pendingAddress: String? = null
-    private var pendingMode = -1
-    private var pendingSince = 0L
     private val observer = object : ContentObserver(worker) {
         override fun onChange(selfChange: Boolean) { requestRead() }
     }
@@ -84,7 +74,7 @@ internal class EarphoneModes(context: Context, private val changed: (State?) -> 
         override fun run() {
             if (!running) return
             val token = generation
-            settle(readState(), token)
+            publish(readState(), token)
             worker.postDelayed(this, 250)
         }
     }
@@ -92,6 +82,7 @@ internal class EarphoneModes(context: Context, private val changed: (State?) -> 
     fun start() {
         if (running) return
         running = true
+        lastPublished = null
         val token = ++generation
         worker.post {
             if (!running || token != generation) return@post
@@ -118,15 +109,12 @@ internal class EarphoneModes(context: Context, private val changed: (State?) -> 
         val token = generation
         worker.post {
             if (!running || token != generation) return@post
-            // Recheck capability and active device at click time, not a stale Bluetooth cache.
+            // Read again at click time because another control may have changed the mode.
             val current = readState()
+            if (!running || token != generation) return@post
+            publish(current, token)
             if (current != null && current.address == displayed.address && current.airpods == displayed.airpods) {
-                // Rapid taps advance from the last accepted request, not an old
-                // vendor readback. Every tap still issues a real native command.
-                val baseMode = if (pendingAddress == current.address &&
-                    SystemClock.uptimeMillis() - pendingSince < 2500) pendingMode else current.mode
-                val nextMode = current.copy(mode = baseMode).next(selectedModes) ?: return@post
-                if (nextMode == baseMode) return@post
+                val nextMode = current.next(selectedModes) ?: return@post
                 val identity = Binder.clearCallingIdentity()
                 try {
                     if (current.airpods) {
@@ -158,81 +146,28 @@ internal class EarphoneModes(context: Context, private val changed: (State?) -> 
                             putInt("type", nextMode)
                         })
                     }
-                    pendingAddress = current.address
-                    pendingMode = nextMode
-                    pendingSince = SystemClock.uptimeMillis()
-                    candidate = null
-                    // Immediate feedback is explicitly pending until readback settles.
-                    publish(current.copy(mode = nextMode, pending = true), token)
-                    ModuleDebugLog.i("GlassSoundbar", "Requested earphone mode $baseMode -> $nextMode")
+                    ModuleDebugLog.i("GlassSoundbar", "Requested earphone mode ${current.mode} -> $nextMode")
                 } catch (error: Exception) {
                     ModuleDebugLog.w("GlassSoundbar", "Earphone mode request failed", error)
                 } finally {
                     Binder.restoreCallingIdentity(identity)
                 }
             }
-            // A successful call is not an acknowledgement. Confirm by stable readback.
-            settle(readState(), token)
+            if (running && token == generation) publish(readState(), token)
         }
     }
 
     private fun requestRead() {
         val token = generation
-        if (running) settle(readState(), token)
-    }
-
-    private fun settle(state: State?, token: Int) {
-        if (!running || token != generation) return
-        val now = SystemClock.uptimeMillis()
-        if (state == null) {
-            candidate = null
-            confirmed = null
-            pendingAddress = null
-            publish(null, token)
-            return
-        }
-        if (pendingAddress != null) {
-            if (pendingAddress != state.address || now - pendingSince >= 2500) {
-                pendingAddress = null
-            } else if (state.mode != pendingMode) {
-                candidate = null
-                return
-            }
-        }
-        if (confirmed == null && pendingAddress == null) {
-            confirmed = state
-            candidate = null
-            publish(state, token)
-            return
-        }
-        if (state == confirmed) {
-            candidate = null
-            publish(state, token)
-            return
-        }
-        if (state != candidate) {
-            candidate = state
-            candidateSince = now
-            return
-        }
-        // Require consecutive readbacks across 400 ms, including physical-button
-        // changes. Notification bursts alone cannot count as acknowledgement.
-        if (now - candidateSince < 400) return
-        confirmed = state
-        candidate = null
-        // Two stable reads acknowledge the command; after this, physical headset
-        // button changes are followed immediately through the same state filter.
-        pendingAddress = null
-        publish(state, token)
+        if (running) publish(readState(), token)
     }
 
     private fun publish(state: State?, token: Int) {
         main.post {
             if (!running || token != generation) return@post
-            if (state != lastPublished) {
-                ModuleDebugLog.i("GlassSoundbar", "Earphone capability: mode=${state?.mode}, supported=${state?.supported}")
-                lastPublished = state
-            }
+            if (state == lastPublished) return@post
+            ModuleDebugLog.i("GlassSoundbar", "Earphone capability: mode=${state?.mode}, supported=${state?.supported}")
+            lastPublished = state
             changed(state)
         }
     }
@@ -262,7 +197,7 @@ internal class EarphoneModes(context: Context, private val changed: (State?) -> 
                     val reported = (0 until values.length()).map { values.getInt(it) }.toSet()
                     val modes = order.filter { it in reported }
                     val mode = cursor.getInt(type)
-                    if (modes.size < 2 || mode !in modes) null else State(active.first, active.second, mode, modes)
+                    if (modes.isEmpty() || mode !in order) null else State(active.first, active.second, mode, modes)
                 }
         } catch (_: Exception) {
             null
@@ -309,7 +244,6 @@ internal class EarphoneModes(context: Context, private val changed: (State?) -> 
         val mode = when (Reflect.call(native, "getExtendFeatureStatus", 4) as Int) {
             1 -> 1; 2 -> 5; 3 -> 2; 4 -> 10; else -> return@runCatching null
         }
-        if (modes.size < 2 || mode !in modes) return@runCatching null
         State(device.name.orEmpty(), device.address, mode, modes, airpods = true)
     }.getOrElse {
         ModuleDebugLog.w("GlassSoundbar", "Native AirPods capability query failed", it)
