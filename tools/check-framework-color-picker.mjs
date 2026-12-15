@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // Guard against silently redesigning the imported framework picker again.
 const root = fileURLToPath(new URL('../', import.meta.url));
 const framework = process.argv[2] ?? 'C:/IDE/Android/liquidglass_sketch';
-const original = name => readFileSync(resolve(framework, 'sample/src/main/java/dev/liquidglass/sample', name), 'utf8').replaceAll('\r\n', '\n');
+const sampleDir = existsSync(resolve(framework, 'android/sample'))
+    ? resolve(framework, 'android/sample')
+    : resolve(framework, 'sample');
+const original = name => readFileSync(resolve(sampleDir, 'src/main/java/dev/liquidglass/sample', name), 'utf8').replaceAll('\r\n', '\n');
 const port = name => readFileSync(resolve(root, 'app/src/main/java/dev/glass/soundbar', name), 'utf8')
     .replaceAll('\r\n', '\n').replace('package dev.glass.soundbar', 'package dev.liquidglass.sample');
 const source = original('Ios27ColorPickerDialog.kt');
@@ -121,6 +124,6 @@ for (const [local, upstream] of [
     ['FrameworkBottomCorners.kt', 'PredictiveBackSupport.kt'],
 ]) assert.equal(port(local), original(upstream), `${upstream} must remain unchanged`);
 const asset = 'src/main/assets/iphone-examples/12740-35184.json';
-assert.deepEqual(readFileSync(resolve(root, 'app', asset)), readFileSync(resolve(framework, 'sample', asset)),
+assert.deepEqual(readFileSync(resolve(root, 'app', asset)), readFileSync(resolve(sampleDir, asset)),
     'Original toolbar glyph asset must be byte-identical');
 console.log('Framework picker checks passed: original shell with glass/solid material, preset footprint and source assets.');

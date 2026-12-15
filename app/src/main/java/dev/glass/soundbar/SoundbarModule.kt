@@ -142,16 +142,19 @@ class SoundbarModule : XposedModule() {
             val adapter = Class.forName("com.oplus.systemui.volume.VolumeListAdapter", false, param.classLoader)
             val select = adapter.getDeclaredMethod("switchToDataSourcePanel", Boolean::class.javaPrimitiveType)
             check(adapter.getDeclaredField("panelShowList").type == java.util.ArrayList::class.java)
-            hook(select).intercept { chain ->
-                val owner = chain.thisObject!!
-                val selection = runCatching { NativePanelRows.prepare(owner) }
-                    .onFailure { ModuleDebugLog.e("GlassSoundbar", "Call panel row selection unavailable; keeping native list", it) }
-                    .getOrNull()
-                try {
-                    chain.proceed()
-                } finally {
-                    if (selection != null) runCatching { NativePanelRows.finish(owner, selection) }
-                        .onFailure { ModuleDebugLog.e("GlassSoundbar", "Call panel display cache restore failed", it) }
+            val coldSelect = adapter.declaredMethods.filter { it.name == "switchToColdPanelExpand" && it.parameterCount == 1 }
+            (listOf(select) + coldSelect).forEach { method ->
+                hook(method).intercept { chain ->
+                    val owner = chain.thisObject!!
+                    val selection = runCatching { NativePanelRows.prepare(owner) }
+                        .onFailure { ModuleDebugLog.e("GlassSoundbar", "Call panel row selection unavailable; keeping native list", it) }
+                        .getOrNull()
+                    try {
+                        chain.proceed()
+                    } finally {
+                        if (selection != null) runCatching { NativePanelRows.finish(owner, selection) }
+                            .onFailure { ModuleDebugLog.e("GlassSoundbar", "Call panel display cache restore failed", it) }
+                    }
                 }
             }
             ModuleDebugLog.i("GlassSoundbar", "Call panel alarm retention hook installed")
@@ -191,12 +194,16 @@ class SoundbarModule : XposedModule() {
             val layoutSides = java.util.WeakHashMap<Any, Boolean>()
             hook(sideMethod).intercept { onRight }
             val type = Class.forName("com.oplus.systemui.volume.OplusVolumeDialogImpl", false, param.classLoader)
-            val dialogHooks = type.declaredMethods.filter { it.name == "showH" || it.name == "expandPanel" }
+            val dialogHooks = type.declaredMethods.filter {
+                it.name == "showH" || it.name == "expandPanel" || it.name == "expandPanelFromExternal"
+            }
             check(dialogHooks.any { it.name == "showH" } && dialogHooks.any { it.name == "expandPanel" }) {
                 "Required native volume dialog hooks were not found"
             }
             dialogHooks.forEach { method ->
                 hook(method).intercept { chain ->
+                    val isExpand = method.name == "expandPanel" || method.name == "expandPanelFromExternal"
+                    val directExternalExpand = method.name == "showH" && method.parameterCount >= 3 && chain.getArg(2) != null
                     var native: Any? = null
                     runCatching {
                         val target = chain.thisObject!!
@@ -212,21 +219,33 @@ class SoundbarModule : XposedModule() {
                             }
                             NativeActions.setWindowTouchThrough(native, false)
                         }
-                        if (method.name == "expandPanel" && Reflect.call(native, "isDismissing") != true) {
+                        if (isExpand && Reflect.call(native, "isDismissing") != true &&
+                            (method.name != "expandPanelFromExternal" || Reflect.field(target, "mExpanded") != true)) {
+                            if (method.name == "expandPanelFromExternal") {
+                                runCatching {
+                                    val externalSystem = Reflect.field(target, "mExternalExpandSystemPanel") as? Boolean
+                                    val adapter = Reflect.field(native, "volumeListAdapter")
+                                    if (externalSystem != null && adapter != null) {
+                                        Reflect.call(adapter, "setPanelType", externalSystem)
+                                    }
+                                }.onFailure { ModuleDebugLog.w("GlassSoundbar", "External panel type sync failed", it) }
+                                if (NativePanelLayout.activeNative === native) NativePanelLayout.restore(native)
+                            }
                             val settings = PanelSettings.read(Reflect.field(target, "mContext") as Context)
-                            NativePanelLayout.apply(native, settings)
+                            if (method.name == "expandPanelFromExternal") NativePanelLayout.applyOrDefer(native, settings)
+                            else NativePanelLayout.apply(native, settings)
                         } else if (method.name == "showH" && Reflect.field(target, "mExpanded") != true &&
                             NativePanelLayout.activeNative === native) {
                             NativePanelLayout.restore(native)
                         }
-                        if (method.name == "showH" && Reflect.field(target, "mExpanded") != true) {
+                        if (method.name == "showH" && !directExternalExpand && Reflect.field(target, "mExpanded") != true) {
                             NativeVolumeLength.apply(native, PanelSettings.read(context))
                         }
                     }.onFailure { ModuleDebugLog.e("GlassSoundbar", "Stock dialog retained", it) }
                     val result = chain.proceed()
-                    if (method.name == "expandPanel") runCatching {
+                    if (isExpand) runCatching {
                         native?.let { NativePanelLayout.hideTitle(it) }
-                        ModuleDebugLog.i("GlassSoundbar", "Expanded through original more-button flow")
+                        ModuleDebugLog.i("GlassSoundbar", "Expanded through ${method.name} flow")
                     }.onFailure { ModuleDebugLog.e("GlassSoundbar", "Native layout failed", it) }
                     if (method.name == "showH") runCatching {
                         val target = chain.thisObject!!
@@ -238,11 +257,15 @@ class SoundbarModule : XposedModule() {
                                 NativeVolumeIconColors.update(it, settings)
                             }
                         }.onFailure { ModuleDebugLog.e("GlassSoundbar", "Volume icon colors refresh failed", it) }
-                        NativeVolumeLength.prepareShow(view, settings)
-                        root.post {
-                            if (settings.enabled && Reflect.field(target, "mExpanded") != true) NativeActions.showCollapsed(view, settings)
-                            else NativeActions.hide(view)
-                            NativePanelPosition.apply(view, settings)
+                        if (directExternalExpand) {
+                            NativeActions.hide(view)
+                        } else {
+                            NativeVolumeLength.prepareShow(view, settings)
+                            root.post {
+                                if (settings.enabled && Reflect.field(target, "mExpanded") != true) NativeActions.showCollapsed(view, settings)
+                                else NativeActions.hide(view)
+                                NativePanelPosition.apply(view, settings)
+                            }
                         }
                     }.onFailure { ModuleDebugLog.e("GlassSoundbar", "Collapsed controls failed", it) }
                     result
@@ -509,6 +532,29 @@ class SoundbarModule : XposedModule() {
                     if (NativePanelLayout.activeNative === chain.thisObject) null else chain.proceed()
                 }
             }
+            runCatching {
+                view.declaredMethods.filter { it.name == "watchPanelExpandCompletion" && it.parameterCount == 0 }.forEach { method ->
+                    hook(method).intercept { chain ->
+                        val result = chain.proceed()
+                        runCatching {
+                            val native = chain.thisObject!!
+                            val target = Reflect.field(native, "volumeInteractor") ?: return@runCatching
+                            if (Reflect.field(target, "mExpanded") != true) return@runCatching
+                            if (!NativePanelLayout.needsExpandSync(native)) return@runCatching
+                            val context = Reflect.field(target, "mContext") as Context
+                            val settings = PanelSettings.read(context)
+                            if (!settings.enabled) return@runCatching
+                            if (NativePanelLayout.activeNative !== native && Reflect.call(native, "isDismissing") != true) {
+                                NativePanelLayout.applyOrDefer(native, settings)
+                            }
+                            if (NativePanelLayout.activeNative === native) {
+                                NativePanelLayout.hideTitle(native)
+                            }
+                        }.onFailure { ModuleDebugLog.e("GlassSoundbar", "External expand completion sync failed", it) }
+                        result
+                    }
+                }
+            }.onFailure { ModuleDebugLog.w("GlassSoundbar", "Watch panel expand completion hook unavailable", it) }
             hookLog(Log.INFO, "GlassSoundbar", "Native-only volume hooks installed; no overlay or simulated controls")
         } catch (t: Throwable) { hookLog(Log.ERROR, "GlassSoundbar", "Stock panel retained", t) }
     }

@@ -16,6 +16,8 @@ internal object NativeVolumeSurface {
     private val backgrounds = IdentityHashMap<Drawable, Any>()
     private var panelTint: GradientDrawable? = null
 
+    fun hasBaseline(): Boolean = baseline != null
+
     fun panelTint(radius: Float): GradientDrawable? = panelTint?.constantState?.newDrawable()?.mutate()?.let {
         (it as GradientDrawable).apply {
             setColor(NativeSurfacePreset.panelColor(panelTint!!.color!!.defaultColor, tone))

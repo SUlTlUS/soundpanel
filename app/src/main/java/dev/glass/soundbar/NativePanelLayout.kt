@@ -1,10 +1,12 @@
 package dev.glass.soundbar
 
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.TextView
 import java.util.WeakHashMap
@@ -54,6 +56,8 @@ internal object NativePanelLayout {
     )
     private val recyclerHorizontalStates = WeakHashMap<View, RecyclerHorizontalState>()
     private val hiddenLabels = WeakHashMap<View, Boolean>()
+    private val preDrawListeners = WeakHashMap<View, Pair<ViewTreeObserver, ViewTreeObserver.OnPreDrawListener>>()
+    private val deferredApplies = WeakHashMap<View, Pair<ViewTreeObserver, ViewTreeObserver.OnPreDrawListener>>()
     private var labelExtentPx = 0
     var activeNative: Any? = null
         private set
@@ -100,8 +104,54 @@ internal object NativePanelLayout {
         }
     }
 
+    fun applyOrDefer(native: Any, settings: PanelSettings) {
+        apply(native, settings)
+        if (activeNative === native || !settings.enabled) return
+        val root = Reflect.field(native, "mDialogView") as? ViewGroup ?: return
+        hideChromeViews(native)
+        clearDeferredApply(root)
+        val observer = root.viewTreeObserver
+        val listener = object : ViewTreeObserver.OnPreDrawListener {
+            var waitPasses = 0
+            override fun onPreDraw(): Boolean {
+                if (!root.viewTreeObserver.isAlive) {
+                    deferredApplies.remove(root)
+                    return true
+                }
+                val parentWidth = (root.parent as? View)?.width ?: 0
+                val recyclerWidth = (Reflect.field(native, "mVolumeRecyclerview") as? View)?.width ?: 0
+                if (root.width <= 0 || parentWidth <= 0 || recyclerWidth <= 0) {
+                    waitPasses++
+                    if (waitPasses < 12) return true
+                    clearDeferredApply(root)
+                    return true
+                }
+                clearDeferredApply(root)
+                val latest = PanelSettings.read(root.context)
+                if (!latest.enabled || Reflect.call(native, "isDismissing") == true) return true
+                apply(native, latest)
+                if (activeNative === native) {
+                    hideTitle(native)
+                    return false
+                }
+                return true
+            }
+        }
+        deferredApplies[root] = observer to listener
+        observer.addOnPreDrawListener(listener)
+    }
+
+    fun needsExpandSync(native: Any): Boolean {
+        if (activeNative !== native) return true
+        return listOf("mVolumePanelTitleIcon", "mVolumePanelTitleText", "mSettingsButton", "mVolumeSettingText").any {
+            (Reflect.field(native, it) as? View)?.visibility == View.VISIBLE
+        }
+    }
+
     fun restore(native: Any) {
         val root = Reflect.field(native, "mDialogView") as? ViewGroup ?: return
+        clearDeferredApply(root)
+        clearPreDrawSync(root)
         NativePanelMotion.cancel(root)
         originals.remove(root)?.let { root.layoutParams = it }
         paddingScales.remove(root)
@@ -208,6 +258,14 @@ internal object NativePanelLayout {
         val reference = measuredRow(rows) ?: return
         val first = reference.row
         val row = reference.view
+        if (!NativeVolumeSurface.hasBaseline()) {
+            val tone = toneAmounts[root] ?: 0f
+            rows.filterNotNull().firstNotNullOfOrNull { r ->
+                (Reflect.call(r, "getSlider") as? View)?.takeIf { it.background != null }
+            }?.let { slider ->
+                NativeVolumeSurface.capture(slider, tone, material(native))
+            }
+        }
         rows.filterNotNull().forEach { row ->
             (Reflect.call(row, "getSlider") as? View)?.let(NativeVolumeSurface::bindSlider)
         }
@@ -343,34 +401,114 @@ internal object NativePanelLayout {
         root.invalidate()
     }
 
+    private fun clearDeferredApply(root: View) {
+        deferredApplies.remove(root)?.let { (observer, listener) ->
+            if (observer.isAlive) observer.removeOnPreDrawListener(listener)
+        }
+    }
+
+    private fun clearPreDrawSync(root: View) {
+        preDrawListeners.remove(root)?.let { (observer, listener) ->
+            if (observer.isAlive) observer.removeOnPreDrawListener(listener)
+        }
+    }
+
+    private fun hideChromeViews(native: Any) {
+        listOf("mVolumePanelTitleIcon", "mVolumePanelTitleText", "mSettingsButton", "mVolumeSettingText").forEach {
+            (Reflect.field(native, it) as? View)?.let { view ->
+                view.animate().cancel()
+                view.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun hasAttachedExpandedRow(native: Any): Boolean {
+        val recycler = Reflect.field(native, "mVolumeRecyclerview") as? ViewGroup ?: return false
+        val adapter = Reflect.field(native, "volumeListAdapter") ?: return false
+        val rows = (Reflect.call(adapter, "getPanelShowList") as? List<*>) ?: return false
+        if (rows.isEmpty()) return false
+        if (rows.size > 1 && recycler.childCount < rows.size) return false
+        return measuredRow(rows, attached = true) != null
+    }
+
     private fun captureCollapsedCapsule(native: Any, root: View, tone: Float) {
         collapsedCapsules.remove(root)
         collapsedRootBounds.remove(root)
         runCatching {
             val rootRect = Rect()
-            if (!root.getGlobalVisibleRect(rootRect) || rootRect.isEmpty) return@runCatching
+            if (!root.getGlobalVisibleRect(rootRect) || rootRect.isEmpty) {
+                if (root.width <= 0 || root.height <= 0) return@runCatching
+                val loc = IntArray(2)
+                root.getLocationOnScreen(loc)
+                rootRect.set(loc[0], loc[1], loc[0] + root.width, loc[1] + root.height)
+            }
             collapsedRootBounds[root] = Rect(rootRect)
             val interactor = Reflect.field(native, "volumeInteractor") ?: return@runCatching
             val adapter = Reflect.field(native, "volumeListAdapter") ?: return@runCatching
             val candidates = (listOfNotNull(Reflect.call(interactor, "getActiveRow")) +
                 (Reflect.call(adapter, "getSideShowList") as List<*>).filterNotNull()).distinct()
-            for (row in candidates) {
-                val slider = Reflect.call(row, "getSlider") as? View ?: continue
-                if (!slider.isAttachedToWindow || !slider.isLaidOut || !slider.isShown) continue
-                val visible = Rect()
-                if (!slider.getGlobalVisibleRect(visible) || visible.isEmpty) continue
-                val rect = visualCapsuleOnScreen(slider) ?: continue
-                if (!Rect.intersects(rect, visible) || !Rect.intersects(rect, rootRect)) continue
-                NativeVolumeSurface.capture(slider, tone, material(native))
-                collapsedCapsules[root] = Rect(rect)
-                ModuleDebugLog.i(
-                    "GlassSoundbar",
-                    "Collapsed geometry: capsule=$rect centerY=${rect.exactCenterY()} root=${collapsedRootBounds[root]} ${deviceSummary(root)}"
-                )
-                logView("collapsed-root", root)
-                logView("collapsed-slider", slider)
-                return@runCatching
+            val allowLiveCollapsedSlider = Reflect.field(interactor, "mExpanded") != true &&
+                Reflect.field(adapter, "currentDataSource") == 0
+            if (allowLiveCollapsedSlider) {
+                for (row in candidates) {
+                    val slider = Reflect.call(row, "getSlider") as? View ?: continue
+                    if (!slider.isAttachedToWindow || !slider.isLaidOut || !slider.isShown) continue
+                    val visible = Rect()
+                    if (!slider.getGlobalVisibleRect(visible) || visible.isEmpty) continue
+                    val rect = visualCapsuleOnScreen(slider) ?: continue
+                    if (!Rect.intersects(rect, visible) || !Rect.intersects(rect, rootRect)) continue
+                    NativeVolumeSurface.capture(slider, tone, material(native))
+                    collapsedCapsules[root] = Rect(rect)
+                    ModuleDebugLog.i(
+                        "GlassSoundbar",
+                        "Collapsed geometry: capsule=$rect centerY=${rect.exactCenterY()} root=${collapsedRootBounds[root]} ${deviceSummary(root)}"
+                    )
+                    logView("collapsed-root", root)
+                    logView("collapsed-slider", slider)
+                    return@runCatching
+                }
             }
+            // Cold external expand (e.g., Game Assistant) opens directly without a rendered side slider.
+            val allRows = (candidates + (Reflect.call(adapter, "getVolumeRowList") as? List<*> ?: emptyList<Any?>()).filterNotNull()).distinct()
+            allRows.firstNotNullOfOrNull { row ->
+                (Reflect.call(row, "getSlider") as? View)?.takeIf { it.background != null }
+            }?.let { slider ->
+                NativeVolumeSurface.capture(slider, tone, material(native))
+            }
+            val recycler = Reflect.field(native, "mVolumeRecyclerview") as? View ?: return@runCatching
+            if (recycler.width <= 0 || recycler.height <= 0) return@runCatching
+            val reference = measuredRow(allRows) ?: return@runCatching
+            val leftSide = NativePanelMotion.isLeftSide(root)
+            val landscape = root.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            val edgePadding = (if (leftSide) recycler.paddingLeft else recycler.paddingRight).takeIf { it > 0 }
+                ?: dimenPx(root, if (landscape) "volume_dialog_recycleview_padding_left_land" else "volume_dialog_recycleview_padding_left")?.toInt()
+                ?: 0
+            val sliderFrame = Reflect.call(reference.row, "getSliderFrame") as? View
+            val topInset = sliderFrame?.paddingTop ?: dimenPx(root, "oplus_volume_elevation_padding_top")?.toInt() ?: 0
+            val bottomInset = sliderFrame?.paddingBottom ?: dimenPx(root, "oplus_volume_elevation_padding_bottom")?.toInt() ?: 0
+            val labelReserve = dimenPx(root, "volume_row_text_height")?.toInt() ?: 0
+            val recyclerLoc = IntArray(2)
+            recycler.getLocationOnScreen(recyclerLoc)
+            val fallback = PanelContentGeometry.fallbackCollapsedCapsule(
+                recyclerLeft = recyclerLoc[0],
+                recyclerTop = recyclerLoc[1],
+                recyclerWidth = recycler.width,
+                recyclerHeight = recycler.height,
+                edgePadding = edgePadding,
+                rowWidth = reference.widths.row,
+                sliderWidth = reference.widths.slider,
+                topInset = topInset,
+                bottomInset = bottomInset,
+                labelReserve = labelReserve,
+                leftSide = leftSide,
+            ) ?: return@runCatching
+            val rect = Rect(fallback.left, fallback.top, fallback.right, fallback.bottom)
+            collapsedCapsules[root] = rect
+            ModuleDebugLog.i(
+                "GlassSoundbar",
+                "Collapsed geometry fallback (cold expand): capsule=$rect centerY=${rect.exactCenterY()} root=${collapsedRootBounds[root]} ${deviceSummary(root)}"
+            )
+            logView("collapsed-root", root)
         }.onFailure {
             ModuleDebugLog.w("GlassSoundbar", "Unable to capture collapsed capsule", it)
         }
@@ -456,30 +594,39 @@ internal object NativePanelLayout {
 
     fun hideTitle(native: Any) {
         if (activeRoot !== Reflect.field(native, "mDialogView")) return
-        listOf("mVolumePanelTitleIcon", "mVolumePanelTitleText", "mSettingsButton", "mVolumeSettingText").forEach {
-            (Reflect.field(native, it) as? View)?.visibility = View.GONE
-        }
+        hideChromeViews(native)
         val root = activeRoot ?: return
         normalizeRows()
         alignCorners(native, root)
         // Resolve the final vertical geometry before the first visible frame.
         // If calibration changes layout, cancel that pre-draw and let Android
         // run layout again; this removes the visible one-frame upward jump.
+        clearPreDrawSync(root)
         val observer = root.viewTreeObserver
-        observer.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+        val listener = object : ViewTreeObserver.OnPreDrawListener {
+            var waitPasses = 0
             var passes = 0
             override fun onPreDraw(): Boolean {
-                if (!root.viewTreeObserver.isAlive) return true
+                if (!root.viewTreeObserver.isAlive) {
+                    preDrawListeners.remove(root)
+                    return true
+                }
+                if (!hasAttachedExpandedRow(native)) {
+                    waitPasses++
+                    if (activeRoot === root && waitPasses < 12) return true
+                }
                 val changed = syncExpandedCapsule(native, root)
                 passes++
                 if (changed && passes < 4) return false
-                root.viewTreeObserver.removeOnPreDrawListener(this)
+                clearPreDrawSync(root)
                 if (activeRoot === root && Reflect.call(native, "isDismissing") != true) {
                     collapsedPanelWidth()?.let { NativePanelMotion.expand(root, it) }
                 }
                 return true
             }
-        })
+        }
+        preDrawListeners[root] = observer to listener
+        observer.addOnPreDrawListener(listener)
     }
 
     fun normalizeRows(boundItem: View? = null) {

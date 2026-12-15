@@ -21,6 +21,7 @@ internal object NativePanelMotion {
         var observer: ViewTreeObserver? = null
         var listener: ViewTreeObserver.OnPreDrawListener? = null
         var detachListener: View.OnAttachStateChangeListener? = null
+        var watchdog: Runnable? = null
     }
 
     private val motions = IdentityHashMap<View, Motion>()
@@ -42,7 +43,9 @@ internal object NativePanelMotion {
     }
 
     fun trackLeadingRow(root: View, row: View, settledTranslation: Float) {
-        if (trackingRoots[root] == true && !rowTracks.containsKey(root)) {
+        if (trackingRoots[root] != true) return
+        val existing = rowTracks[root]
+        if (existing == null || !existing.view.isAttachedToWindow || existing.view === row) {
             rowTracks[root] = RowTrack(row, settledTranslation)
         }
     }
@@ -88,7 +91,11 @@ internal object NativePanelMotion {
         fun applyFrame() {
             val track = if (capsuleWidth != null) rowTracks[root] else null
             val desiredLeft = if (track != null) {
-                if (!entering && (!track.view.isAttachedToWindow || track.view.alpha <= 0.01f)) {
+                if (!track.view.isAttachedToWindow) {
+                    PanelMorphGeometry.left(root.width, startWidth, toWidth, if (entering) progress else 1f)
+                } else if (!entering && track.view.alpha <= 0.01f) {
+                    PanelMorphGeometry.left(root.width, startWidth, toWidth, 1f)
+                } else if (entering && clockEnded) {
                     PanelMorphGeometry.left(root.width, startWidth, toWidth, 1f)
                 } else {
                     val direction = if (leftSide) -1f else 1f
@@ -122,8 +129,7 @@ internal object NativePanelMotion {
         }
         motion.listener = ViewTreeObserver.OnPreDrawListener {
             applyFrame()
-            if (entering && (motion.bounds.width() == root.width ||
-                    (clockEnded && (capsuleWidth == null || rowTracks[root] == null)))) {
+            if (entering && (motion.bounds.width() == root.width || clockEnded)) {
                 cancel(root, keepTrack = true)
             }
             true
@@ -135,9 +141,10 @@ internal object NativePanelMotion {
         }.also { root.addOnAttachStateChangeListener(it) }
         applyFrame()
         // A tracked native row supplies both progress and invalidation. Keep a
-        // fallback clock only for untracked transitions instead of running two clocks.
-        motion.animator = if (capsuleWidth != null && rowTracks[root] != null) null else ValueAnimator.ofFloat(0f, 1f).apply {
-            this.duration = duration
+        // fallback clock/watchdog for untracked or stalled enter transitions.
+        val trackedAtStart = capsuleWidth != null && rowTracks[root] != null
+        motion.animator = if (!entering && trackedAtStart) null else ValueAnimator.ofFloat(0f, 1f).apply {
+            this.duration = if (entering && trackedAtStart) maxOf(duration, 480L) else duration
             interpolator = if (entering) enterCurve else exitCurve
             addUpdateListener {
                 progress = it.animatedValue as Float
@@ -148,6 +155,18 @@ internal object NativePanelMotion {
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
                     if (motions[root] === motion) {
+                        if (entering && !trackedAtStart && capsuleWidth != null &&
+                            rowTracks[root] != null && motion.bounds.width() < root.width) {
+                            val fallback = Runnable {
+                                if (motions[root] === motion) {
+                                    clockEnded = true
+                                    root.invalidate()
+                                }
+                            }
+                            motion.watchdog = fallback
+                            root.postDelayed(fallback, 320L)
+                            return
+                        }
                         clockEnded = true
                         // Draw the last clock frame before restoring full bounds.
                         root.invalidate()
@@ -156,7 +175,7 @@ internal object NativePanelMotion {
             })
             start()
         }
-        ModuleDebugLog.d("GlassSoundbar", "Panel morph: entering=$entering width=$startWidth->$toWidth source=${if (capsuleWidth != null) "native-row" else "clock"} fallbackDuration=$duration side=${if (leftSide) "left" else "right"}")
+        ModuleDebugLog.d("GlassSoundbar", "Panel morph: entering=$entering width=$startWidth->$toWidth source=${if (capsuleWidth != null) "native-row" else "clock"} tracked=${rowTracks[root] != null} fallbackDuration=$duration side=${if (leftSide) "left" else "right"}")
     }
 
     /** View.draw may reset a resized background's bounds after pre-draw. */
@@ -173,6 +192,7 @@ internal object NativePanelMotion {
             trackingRoots.remove(root)
         }
         val motion = motions.remove(root) ?: return
+        motion.watchdog?.let(root::removeCallbacks)
         motion.animator?.cancel()
         motion.detachListener?.let(root::removeOnAttachStateChangeListener)
         motion.listener?.let { listener ->
