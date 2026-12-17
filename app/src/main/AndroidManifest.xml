@@ -6,7 +6,7 @@
         <package android:name="com.android.shell" />
         <package android:name="com.oplus.games" />
     </queries>
-    <application android:name=".SoundbarApplication" android:label="音量面板" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:theme="@style/AppTheme" android:allowBackup="false" android:supportsRtl="true">
+    <application android:name=".SoundbarApplication" android:label="音量面板" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:theme="@style/AppTheme" android:allowBackup="false" android:enableOnBackInvokedCallback="true" android:supportsRtl="true">
         <provider
             android:name=".SettingsProvider"
             android:authorities="dev.glass.soundbar.settings"
@@ -20,6 +20,9 @@
                 <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".SponsorActivity"
+            android:exported="false" />
         <activity-alias android:name=".Launcher" android:targetActivity=".MainActivity" android:enabled="true" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

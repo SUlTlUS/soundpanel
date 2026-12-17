@@ -22,6 +22,27 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal enum class MaterialStyle(val key: String, val title: String) {
+    COLOR_OS_17("coloros17", "ColorOS 17"),
+    IOS_26("ios26", "iOS 26"),
+    IOS_27("ios27", "iOS 27");
+
+    companion object {
+        fun fromKey(key: String?): MaterialStyle =
+            entries.firstOrNull { it.key == key } ?: IOS_27
+    }
+}
+
+internal enum class LiquidGlassStyle(val key: String, val title: String) {
+    IOS27("ios27", "iOS 27"),
+    IOS26("ios26", "iOS 26");
+
+    companion object {
+        fun fromKey(key: String?): LiquidGlassStyle =
+            entries.firstOrNull { it.key == key } ?: IOS27
+    }
+}
+
 internal data class PanelSettings(
     val enabled: Boolean = true,
     val size: Float = 1f,
@@ -48,11 +69,70 @@ internal data class PanelSettings(
     val notificationIconColor: Int? = null,
     val hideMultiAppVolume: Boolean = false,
     val callIconColor: Int? = null,
+    val liquidGlassMaterial: Boolean = false,
+    val glassStyle: LiquidGlassStyle = LiquidGlassStyle.IOS27,
+    val liquidGlassTint: Boolean = true,
+    val nativePanelTint: Boolean = true,
+    val nativeSliderTint: Boolean = true,
+    val nativeSliderTone: Float = 0f,
+    val nativeSliderDarkTone: Float = 0f,
+    val liquidPanelTone: Float = 0f,
+    val liquidPanelDarkTone: Float = 0f,
+    val liquidSliderTint: Boolean = true,
+    val liquidSliderTone: Float = 0f,
+    val liquidSliderDarkTone: Float = 0f,
+    val dispersion: Float = DEFAULT_DISPERSION,
+    val nativePanelOpacity: Float = DEFAULT_TINT_OPACITY,
+    val nativeSliderOpacity: Float = DEFAULT_TINT_OPACITY,
+    val liquidPanelOpacity: Float = DEFAULT_TINT_OPACITY,
+    val liquidSliderOpacity: Float = DEFAULT_TINT_OPACITY,
 ) {
-    fun toneFor(context: Context): Float =
-        if (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES) {
-            darkTone
-        } else tone
+    fun isNight(context: Context): Boolean =
+        context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+
+    fun panelTintEnabled(): Boolean = if (liquidGlassMaterial) liquidGlassTint else nativePanelTint
+
+    fun sliderTintEnabled(): Boolean = if (liquidGlassMaterial) liquidSliderTint else nativeSliderTint
+
+    fun panelTintOpacity(): Float = (if (liquidGlassMaterial) liquidPanelOpacity else nativePanelOpacity).coerceIn(0f, 1f)
+
+    fun sliderTintOpacity(): Float = (if (liquidGlassMaterial) liquidSliderOpacity else nativeSliderOpacity).coerceIn(0f, 1f)
+
+    fun panelTintAlphaScale(): Float = panelTintOpacity() * 2f
+
+    fun sliderTintAlphaScale(): Float = sliderTintOpacity() * 2f
+
+    fun panelToneFor(context: Context): Float {
+        val night = isNight(context)
+        return if (liquidGlassMaterial) {
+            if (night) liquidPanelDarkTone else liquidPanelTone
+        } else {
+            if (night) darkTone else tone
+        }
+    }
+
+    fun sliderToneFor(context: Context): Float {
+        val night = isNight(context)
+        return if (liquidGlassMaterial) {
+            if (night) liquidSliderDarkTone else liquidSliderTone
+        } else {
+            if (night) nativeSliderDarkTone else nativeSliderTone
+        }
+    }
+
+    fun materialStyle(): MaterialStyle = when {
+        !liquidGlassMaterial -> MaterialStyle.COLOR_OS_17
+        glassStyle == LiquidGlassStyle.IOS26 -> MaterialStyle.IOS_26
+        else -> MaterialStyle.IOS_27
+    }
+
+    fun withMaterialStyle(style: MaterialStyle): PanelSettings = when (style) {
+        MaterialStyle.COLOR_OS_17 -> copy(liquidGlassMaterial = false)
+        MaterialStyle.IOS_26 -> copy(liquidGlassMaterial = true, glassStyle = LiquidGlassStyle.IOS26)
+        MaterialStyle.IOS_27 -> copy(liquidGlassMaterial = true, glassStyle = LiquidGlassStyle.IOS27)
+    }
+
+    fun toneFor(context: Context): Float = panelToneFor(context)
 
     fun positionFor(context: Context): Float =
         if (context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
@@ -60,19 +140,34 @@ internal data class PanelSettings(
         } else portraitPosition
 
     companion object {
+        const val DEFAULT_DISPERSION = 0f
+        const val DEFAULT_TINT_OPACITY = 0.5f
         val uri: Uri by lazy { Uri.parse("content://dev.glass.soundbar.settings/config") }
         private var remote: SharedPreferences? = null
+        @Volatile private var remoteCache: PanelSettings? = null
+        private val remoteListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            remoteCache = null
+        }
         private var lastRead: PanelSettings? = null
 
         fun connectRemote(preferences: SharedPreferences) {
+            remote?.let { runCatching { it.unregisterOnSharedPreferenceChangeListener(remoteListener) } }
             remote = preferences
+            remoteCache = null
+            runCatching { preferences.registerOnSharedPreferenceChangeListener(remoteListener) }
             ModuleDebugLog.bind(preferences)
         }
 
         fun read(context: Context): PanelSettings {
-            runCatching { remote?.all?.takeIf { it["configured"] == true }?.let(::fromValues) }
-                .onFailure { ModuleDebugLog.e("GlassSoundbar", "LSPosed settings read failed", it) }
-                .getOrNull()?.let { return remember(context, it) }
+            if (remote != null) {
+                remoteCache?.let { return it }
+                runCatching { remote?.all?.takeIf { it["configured"] == true }?.let(::fromValues) }
+                    .onFailure { ModuleDebugLog.e("GlassSoundbar", "LSPosed settings read failed", it) }
+                    .getOrNull()?.let {
+                        remoteCache = it
+                        return remember(context, it)
+                    }
+            }
             val providerValue = runCatching {
                 context.contentResolver.query(uri, null, null, null, null)?.use { c ->
                     if (c.moveToFirst()) PanelSettings(
@@ -96,6 +191,23 @@ internal data class PanelSettings(
                         c.getColumnIndex("notification_icon_color").let { if (it >= 0 && !c.isNull(it)) c.getInt(it) else null },
                         c.getColumnIndex("hide_multi_app_volume").let { it >= 0 && c.getInt(it) != 0 },
                         c.getColumnIndex("call_icon_color").let { if (it >= 0 && !c.isNull(it)) c.getInt(it) else null },
+                        c.getColumnIndex("liquid_glass_material").let { it >= 0 && c.getInt(it) != 0 },
+                        c.getColumnIndex("glass_style").let { if (it >= 0) LiquidGlassStyle.fromKey(c.getString(it)) else LiquidGlassStyle.IOS27 },
+                        c.getColumnIndex("liquid_glass_tint").let { it < 0 || c.getInt(it) != 0 },
+                        c.getColumnIndex("native_panel_tint").let { it < 0 || c.getInt(it) != 0 },
+                        c.getColumnIndex("native_slider_tint").let { it < 0 || c.getInt(it) != 0 },
+                        c.getColumnIndex("native_slider_tone").let { if (it >= 0) c.getFloat(it).coerceIn(-1f, 1f) else 0f },
+                        c.getColumnIndex("native_slider_dark_tone").let { if (it >= 0) c.getFloat(it).coerceIn(-1f, 1f) else 0f },
+                        c.getColumnIndex("liquid_panel_tone").let { if (it >= 0) c.getFloat(it).coerceIn(-1f, 1f) else 0f },
+                        c.getColumnIndex("liquid_panel_dark_tone").let { if (it >= 0) c.getFloat(it).coerceIn(-1f, 1f) else 0f },
+                        c.getColumnIndex("liquid_slider_tint").let { it < 0 || c.getInt(it) != 0 },
+                        c.getColumnIndex("liquid_slider_tone").let { if (it >= 0) c.getFloat(it).coerceIn(-1f, 1f) else 0f },
+                        c.getColumnIndex("liquid_slider_dark_tone").let { if (it >= 0) c.getFloat(it).coerceIn(-1f, 1f) else 0f },
+                        c.getColumnIndex("dispersion").let { if (it >= 0) c.getFloat(it).coerceIn(0f, 1f) else DEFAULT_DISPERSION },
+                        c.getColumnIndex("native_panel_opacity").let { if (it >= 0) c.getFloat(it).coerceIn(0f, 1f) else DEFAULT_TINT_OPACITY },
+                        c.getColumnIndex("native_slider_opacity").let { if (it >= 0) c.getFloat(it).coerceIn(0f, 1f) else DEFAULT_TINT_OPACITY },
+                        c.getColumnIndex("liquid_panel_opacity").let { if (it >= 0) c.getFloat(it).coerceIn(0f, 1f) else DEFAULT_TINT_OPACITY },
+                        c.getColumnIndex("liquid_slider_opacity").let { if (it >= 0) c.getFloat(it).coerceIn(0f, 1f) else DEFAULT_TINT_OPACITY },
                     ) else null
                 }
             }.onFailure { ModuleDebugLog.e("GlassSoundbar", "Panel settings provider unavailable; retaining saved settings", it) }.getOrNull()
@@ -135,6 +247,23 @@ internal data class PanelSettings(
             p["notification_icon_color"] as? Int,
             p["hide_multi_app_volume"] as? Boolean ?: false,
             p["call_icon_color"] as? Int,
+            p["liquid_glass_material"] as? Boolean ?: false,
+            LiquidGlassStyle.fromKey(p["glass_style"] as? String),
+            p["liquid_glass_tint"] as? Boolean ?: true,
+            p["native_panel_tint"] as? Boolean ?: true,
+            p["native_slider_tint"] as? Boolean ?: true,
+            (p["native_slider_tone"] as? Float ?: 0f).coerceIn(-1f, 1f),
+            (p["native_slider_dark_tone"] as? Float ?: 0f).coerceIn(-1f, 1f),
+            (p["liquid_panel_tone"] as? Float ?: 0f).coerceIn(-1f, 1f),
+            (p["liquid_panel_dark_tone"] as? Float ?: 0f).coerceIn(-1f, 1f),
+            p["liquid_slider_tint"] as? Boolean ?: true,
+            (p["liquid_slider_tone"] as? Float ?: 0f).coerceIn(-1f, 1f),
+            (p["liquid_slider_dark_tone"] as? Float ?: 0f).coerceIn(-1f, 1f),
+            (p["dispersion"] as? Float ?: DEFAULT_DISPERSION).coerceIn(0f, 1f),
+            (p["native_panel_opacity"] as? Float ?: DEFAULT_TINT_OPACITY).coerceIn(0f, 1f),
+            (p["native_slider_opacity"] as? Float ?: DEFAULT_TINT_OPACITY).coerceIn(0f, 1f),
+            (p["liquid_panel_opacity"] as? Float ?: DEFAULT_TINT_OPACITY).coerceIn(0f, 1f),
+            (p["liquid_slider_opacity"] as? Float ?: DEFAULT_TINT_OPACITY).coerceIn(0f, 1f),
         )
 
         fun local(context: Context): PanelSettings {
@@ -160,6 +289,23 @@ internal data class PanelSettings(
                 .putBoolean("left_side", settings.leftSide)
                 .putBoolean("block_app_volume", settings.blockAppVolume)
                 .putBoolean("hide_multi_app_volume", settings.hideMultiAppVolume)
+                .putBoolean("liquid_glass_material", settings.liquidGlassMaterial)
+                .putString("glass_style", settings.glassStyle.key)
+                .putBoolean("liquid_glass_tint", settings.liquidGlassTint)
+                .putBoolean("native_panel_tint", settings.nativePanelTint)
+                .putBoolean("native_slider_tint", settings.nativeSliderTint)
+                .putFloat("native_slider_tone", settings.nativeSliderTone.coerceIn(-1f, 1f))
+                .putFloat("native_slider_dark_tone", settings.nativeSliderDarkTone.coerceIn(-1f, 1f))
+                .putFloat("liquid_panel_tone", settings.liquidPanelTone.coerceIn(-1f, 1f))
+                .putFloat("liquid_panel_dark_tone", settings.liquidPanelDarkTone.coerceIn(-1f, 1f))
+                .putBoolean("liquid_slider_tint", settings.liquidSliderTint)
+                .putFloat("liquid_slider_tone", settings.liquidSliderTone.coerceIn(-1f, 1f))
+                .putFloat("liquid_slider_dark_tone", settings.liquidSliderDarkTone.coerceIn(-1f, 1f))
+                .putFloat("dispersion", settings.dispersion.coerceIn(0f, 1f))
+                .putFloat("native_panel_opacity", settings.nativePanelOpacity.coerceIn(0f, 1f))
+                .putFloat("native_slider_opacity", settings.nativeSliderOpacity.coerceIn(0f, 1f))
+                .putFloat("liquid_panel_opacity", settings.liquidPanelOpacity.coerceIn(0f, 1f))
+                .putFloat("liquid_slider_opacity", settings.liquidSliderOpacity.coerceIn(0f, 1f))
                 .putFloat("portrait_position", settings.portraitPosition.coerceIn(-1f, 1f))
                 .putFloat("landscape_position", settings.landscapePosition.coerceIn(-1f, 1f))
                 .putInt("hook_log_level", settings.hookLogLevel)
@@ -287,7 +433,7 @@ internal object ActivationStatus : XposedServiceHelper.OnServiceListener {
                 val root = ProcessBuilder("su").redirectErrorStream(true).start()
                 root.outputStream.bufferedWriter().use { writer ->
                     writer.write("killall com.android.systemui\n")
-                    if (hasGameScope() && PanelSettings.local(appContext).hideMultiAppVolume) {
+                    if (hasGameScope()) {
                         writer.write("killall com.oplus.games\n")
                     }
                     writer.write("exit\n")
@@ -368,7 +514,7 @@ class SettingsProvider : ContentProvider() {
         }
         check(isOwnCaller() || isHookProcessCaller()) { "Only the module app or system hook processes can read settings" }
         val settings = PanelSettings.local(context!!)
-        return MatrixCursor(arrayOf("enabled", "size", "tint", "tone", "ringer_button", "dnd_button", "headset_button", "hide_labels", "radius_scale", "dark_tone", "headset_modes", "auto_thin", "left_side", "block_app_volume", "portrait_position", "landscape_position", "hook_log_level", "border_highlight", "length_scale") + VolumeIconStream.entries.map { it.key } + "hide_multi_app_volume").apply {
+        return MatrixCursor(arrayOf("enabled", "size", "tint", "tone", "ringer_button", "dnd_button", "headset_button", "hide_labels", "radius_scale", "dark_tone", "headset_modes", "auto_thin", "left_side", "block_app_volume", "portrait_position", "landscape_position", "hook_log_level", "border_highlight", "length_scale") + VolumeIconStream.entries.map { it.key } + listOf("hide_multi_app_volume", "liquid_glass_material", "glass_style", "liquid_glass_tint", "native_panel_tint", "native_slider_tint", "native_slider_tone", "native_slider_dark_tone", "liquid_panel_tone", "liquid_panel_dark_tone", "liquid_slider_tint", "liquid_slider_tone", "liquid_slider_dark_tone", "dispersion", "native_panel_opacity", "native_slider_opacity", "liquid_panel_opacity", "liquid_slider_opacity")).apply {
             addRow(arrayOf<Any?>(
                 if (settings.enabled) 1 else 0, settings.size, settings.tint, settings.tone,
                 if (settings.ringerButton) 1 else 0, if (settings.dndButton) 1 else 0,
@@ -388,6 +534,23 @@ class SettingsProvider : ContentProvider() {
                 settings.mediaIconColor, settings.ringerIconColor, settings.notificationIconColor, settings.alarmIconColor,
                 settings.callIconColor,
                 if (settings.hideMultiAppVolume) 1 else 0,
+                if (settings.liquidGlassMaterial) 1 else 0,
+                settings.glassStyle.key,
+                if (settings.liquidGlassTint) 1 else 0,
+                if (settings.nativePanelTint) 1 else 0,
+                if (settings.nativeSliderTint) 1 else 0,
+                settings.nativeSliderTone,
+                settings.nativeSliderDarkTone,
+                settings.liquidPanelTone,
+                settings.liquidPanelDarkTone,
+                if (settings.liquidSliderTint) 1 else 0,
+                settings.liquidSliderTone,
+                settings.liquidSliderDarkTone,
+                settings.dispersion,
+                settings.nativePanelOpacity,
+                settings.nativeSliderOpacity,
+                settings.liquidPanelOpacity,
+                settings.liquidSliderOpacity,
             ))
         }
     }

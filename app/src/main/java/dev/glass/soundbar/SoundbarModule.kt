@@ -85,6 +85,48 @@ class SoundbarModule : XposedModule() {
                 }
                 hookLog(Log.INFO, "GlassSoundbar", "Game automatic app-volume overlay hook installed")
             }.onFailure { hookLog(Log.ERROR, "GlassSoundbar", "Game app-volume overlay hook unavailable", it) }
+            runCatching {
+                val feature = Class.forName(GameMultiAppVolume.newVolumeUiFeature, false, param.classLoader)
+                var hooked = 0
+                feature.declaredMethods.forEach { method ->
+                    when {
+                        method.name in GameMultiAppVolume.disabledBooleanMethods &&
+                            method.returnType == Boolean::class.javaPrimitiveType -> {
+                            hook(method).intercept { chain ->
+                                val disable = runCatching { GameMultiAppVolume.shouldDisableNewVolumeBar() }
+                                    .onFailure { ModuleDebugLog.e("GlassSoundbar", "Game volume bar gate check failed", it) }
+                                    .getOrDefault(false)
+                                if (disable) false else chain.proceed()
+                            }
+                            hooked++
+                        }
+                        method.name in GameMultiAppVolume.suppressedVoidMethods &&
+                            method.returnType == Void.TYPE -> {
+                            hook(method).intercept { chain ->
+                                val disable = runCatching { GameMultiAppVolume.shouldDisableNewVolumeBar() }
+                                    .onFailure { ModuleDebugLog.e("GlassSoundbar", "Game volume bar intercept check failed", it) }
+                                    .getOrDefault(false)
+                                if (disable) null else chain.proceed()
+                            }
+                            hooked++
+                        }
+                    }
+                }
+                hookLog(Log.INFO, "GlassSoundbar", "Game new volume bar handover hooks installed: count=$hooked")
+            }.onFailure { hookLog(Log.INFO, "GlassSoundbar", "Game new volume bar feature not present: ${it.message}") }
+            runCatching {
+                val legacy = Class.forName(GameMultiAppVolume.legacyFeature, false, param.classLoader)
+                hook(legacy.getDeclaredMethod("onSystemVolumeChanged")).intercept { chain ->
+                    val suppress = runCatching { GameMultiAppVolume.shouldHideAutomaticMultiVolume() }
+                        .onFailure { ModuleDebugLog.e("GlassSoundbar", "Legacy game multi-volume check failed", it) }
+                        .getOrDefault(false)
+                    if (suppress) {
+                        ModuleDebugLog.i("GlassSoundbar", "Legacy game automatic multi-volume trigger suppressed")
+                        null
+                    } else chain.proceed()
+                }
+                hookLog(Log.INFO, "GlassSoundbar", "Legacy game automatic multi-volume hook installed")
+            }.onFailure { hookLog(Log.INFO, "GlassSoundbar", "Legacy game multi-volume feature not present: ${it.message}") }
             return
         }
         if (param.packageName != "com.android.systemui") return
@@ -205,13 +247,14 @@ class SoundbarModule : XposedModule() {
                     val isExpand = method.name == "expandPanel" || method.name == "expandPanelFromExternal"
                     val directExternalExpand = method.name == "showH" && method.parameterCount >= 3 && chain.getArg(2) != null
                     var native: Any? = null
+                    var showSettings: PanelSettings? = null
                     runCatching {
                         val target = chain.thisObject!!
                         val context = Reflect.field(target, "mContext") as Context
                         ModuleDebugLog.initialize(context)
                         native = Reflect.field(target, "mOplusVolumeDialogView")!!
                         if (method.name == "showH") {
-                            val settings = PanelSettings.read(context)
+                            val settings = PanelSettings.read(context).also { showSettings = it }
                             onRight = if (settings.enabled) !settings.leftSide else stockRight
                             if (layoutSides[native] != onRight) {
                                 if (NativePanelLayout.activeNative === native) NativePanelLayout.restore(native)
@@ -239,7 +282,7 @@ class SoundbarModule : XposedModule() {
                             NativePanelLayout.restore(native)
                         }
                         if (method.name == "showH" && !directExternalExpand && Reflect.field(target, "mExpanded") != true) {
-                            NativeVolumeLength.apply(native, PanelSettings.read(context))
+                            NativeVolumeLength.apply(native, showSettings ?: PanelSettings.read(context))
                         }
                     }.onFailure { ModuleDebugLog.e("GlassSoundbar", "Stock dialog retained", it) }
                     val result = chain.proceed()
@@ -250,7 +293,7 @@ class SoundbarModule : XposedModule() {
                     if (method.name == "showH") runCatching {
                         val target = chain.thisObject!!
                         val view = native ?: Reflect.field(target, "mOplusVolumeDialogView")!!
-                        val settings = PanelSettings.read(Reflect.field(target, "mContext") as Context)
+                        val settings = showSettings ?: PanelSettings.read(Reflect.field(target, "mContext") as Context)
                         val root = Reflect.field(view, "mDialogView") as android.view.ViewGroup
                         runCatching {
                             (Reflect.field(target, "mRows") as? List<*>)?.filterNotNull()?.forEach {
@@ -260,10 +303,24 @@ class SoundbarModule : XposedModule() {
                         if (directExternalExpand) {
                             NativeActions.hide(view)
                         } else {
+                            if (settings.enabled && settings.liquidGlassMaterial) {
+                                NativeLiquidGlass.attachCollapsedSurfaces(view, settings)
+                            } else {
+                                NativeLiquidGlass.restoreAll()
+                                NativeVolumeSurface.syncCollapsedSliders(view, settings)
+                            }
                             NativeVolumeLength.prepareShow(view, settings)
                             root.post {
-                                if (settings.enabled && Reflect.field(target, "mExpanded") != true) NativeActions.showCollapsed(view, settings)
-                                else NativeActions.hide(view)
+                                if (settings.enabled && Reflect.field(target, "mExpanded") != true) {
+                                    NativeActions.showCollapsed(view, settings)
+                                    if (settings.liquidGlassMaterial) {
+                                        NativeLiquidGlass.attachCollapsedSurfaces(view, settings)
+                                    } else {
+                                        NativeVolumeSurface.syncCollapsedSliders(view, settings)
+                                    }
+                                } else {
+                                    NativeActions.hide(view)
+                                }
                                 NativePanelPosition.apply(view, settings)
                             }
                         }
@@ -342,7 +399,21 @@ class SoundbarModule : XposedModule() {
                 hook(method).intercept { chain ->
                     val result = chain.proceed()
                     runCatching {
-                        NativePanelLayout.normalizeRows(Reflect.field(chain.getArg(0), "itemView") as android.view.View)
+                        val itemView = Reflect.field(chain.getArg(0), "itemView") as android.view.View
+                        if (NativePanelLayout.activeRoot != null) {
+                            NativePanelLayout.normalizeRows(itemView)
+                        } else {
+                            val settings = PanelSettings.read(itemView.context)
+                            if (settings.enabled) {
+                                if (settings.liquidGlassMaterial) {
+                                    attachSeekBarsInSubtree(itemView, settings)
+                                } else if (!settings.nativeSliderTint ||
+                                    kotlin.math.abs(settings.sliderToneFor(itemView.context)) > 0.001f ||
+                                    kotlin.math.abs(settings.sliderTintAlphaScale() - 1f) > 0.001f) {
+                                    attachSeekBarsInSubtree(itemView, settings)
+                                }
+                            }
+                        }
                     }.onFailure { ModuleDebugLog.e("GlassSoundbar", "Row alignment failed", it) }
                     result
                 }
@@ -393,7 +464,9 @@ class SoundbarModule : XposedModule() {
                 }
                 val writer = Class.forName("com.oplus.systemui.volume.utils.material.VolumeBlurConfigWriter", false, param.classLoader)
                 writer.declaredMethods.filter {
-                    it.name == "writePanelPlatform" || it.name == "writeBarPlatform" || it.name == "writeProgressPlatform"
+                    it.name == "writePanelPlatform" || it.name == "writeBarPlatform" ||
+                        it.name == "writeProgressPlatform" || it.name == "writeSideAccessoryPlatform" ||
+                        it.name == "writeSettingsPlatform"
                 }.forEach { method ->
                     hook(method).intercept { chain ->
                         val result = chain.proceed()
@@ -409,7 +482,15 @@ class SoundbarModule : XposedModule() {
                 }.forEach { method ->
                     hook(method).intercept { chain ->
                         val result = chain.proceed()
-                        runCatching { NativeVolumeSurface.bindSlider(chain.thisObject as android.view.View) }
+                        runCatching {
+                            val seekBar = chain.thisObject as android.view.View
+                            val settings = PanelSettings.read(seekBar.context)
+                            NativeVolumeSurface.bindSlider(
+                                seekBar,
+                                settings.enabled && settings.liquidGlassMaterial,
+                                settings,
+                            )
+                        }
                             .onFailure { ModuleDebugLog.e("GlassSoundbar", "Volume bar material binding failed", it) }
                         result
                     }
@@ -419,10 +500,13 @@ class SoundbarModule : XposedModule() {
             blurDrawable.declaredMethods.filter { it.name == "draw" && it.parameterCount == 1 }.forEach { method ->
                 hook(method).intercept { chain ->
                     val background = chain.thisObject as android.graphics.drawable.Drawable
+                    val canvas = chain.getArg(0) as android.graphics.Canvas
                     runCatching { NativeVolumeSurface.beforeDraw(background) }
                         .onFailure { ModuleDebugLog.e("GlassSoundbar", "Expanded surface draw sync failed", it) }
                     NativePanelMotion.applyBackgroundBounds(background)
-                    NativeMaterial.drawBackground(background) { chain.proceed() }
+                    NativeMaterial.drawBackground(background, canvas) { target ->
+                        if (target === canvas) chain.proceed() else chain.proceed(arrayOf(target))
+                    }
                 }
             }
             view.declaredMethods.filter { it.name == "showOrHideAnimation" }.forEach { method ->
@@ -522,7 +606,10 @@ class SoundbarModule : XposedModule() {
                         NativePanelLayout.detachMaterialEdge(native)
                     }.onFailure { ModuleDebugLog.e("GlassSoundbar", "Panel morph cleanup failed", it) }
                     val result = chain.proceed()
-                    runCatching { NativeActions.hide(chain.thisObject!!) }
+                    runCatching {
+                        NativeActions.hide(chain.thisObject!!)
+                        NativeLiquidGlass.discardDisplayLists()
+                    }
                         .onFailure { ModuleDebugLog.e("GlassSoundbar", "Dismiss final cleanup failed", it) }
                     result
                 }
@@ -557,6 +644,18 @@ class SoundbarModule : XposedModule() {
             }.onFailure { ModuleDebugLog.w("GlassSoundbar", "Watch panel expand completion hook unavailable", it) }
             hookLog(Log.INFO, "GlassSoundbar", "Native-only volume hooks installed; no overlay or simulated controls")
         } catch (t: Throwable) { hookLog(Log.ERROR, "GlassSoundbar", "Stock panel retained", t) }
+    }
+
+    private fun attachSeekBarsInSubtree(view: android.view.View, settings: PanelSettings) {
+        if (view.javaClass.name == "com.oplus.systemui.volume.OplusVolumeSeekBar") {
+            NativeVolumeSurface.bindSlider(view, settings.liquidGlassMaterial, settings)
+            return
+        }
+        if (view is android.view.ViewGroup) {
+            for (i in 0 until view.childCount) {
+                attachSeekBarsInSubtree(view.getChildAt(i), settings)
+            }
+        }
     }
 
     private fun installAccessoryHostsHook(view: Class<*>) {

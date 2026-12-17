@@ -1,11 +1,15 @@
 package dev.glass.soundbar
 
 import android.content.Context
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.Build
+import android.view.View
 import android.widget.Toast
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import android.view.WindowInsetsController
 import android.view.HapticFeedbackConstants
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,16 +33,26 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import dev.liquidglass.GlassBackdropProvider
+import dev.liquidglass.GlassMenuAction
+import dev.liquidglass.GlassMenuMaterialScope
+import dev.liquidglass.GlassMorphMenu
+import dev.liquidglass.currentGlassHighlight
+import dev.liquidglass.ios27.Ios27IndicatorGlyph
+import dev.liquidglass.ios27.Ios27IndicatorVariant
 import dev.liquidglass.ios27.Ios27ListRow
 import dev.liquidglass.ios27.Ios27ListTypography
 import dev.liquidglass.ios27.LocalIos27ListTypography
@@ -52,26 +67,38 @@ import dev.liquidglass.ios27.LocalIos27PageColors
 import dev.liquidglass.GlassSlider
 import dev.liquidglass.GlassSwitch
 import dev.liquidglass.GlassTheme
-import dev.liquidglass.GlassStandard
 import dev.liquidglass.ios27.ios27PressedClickable
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import com.zeaze.tianyinwallpaper.backdrop.backdrops.rememberCanvasBackdrop
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.decorView.isForceDarkAllowed = false
         setContent {
             SettingsAppearanceHost(this) {
                 CompositionLocalProvider(LocalIos27ListTypography provides SettingsListTypography) {
@@ -83,7 +110,7 @@ class MainActivity : ComponentActivity() {
 }
 
 // ColorOS Settings: COUI preference titles/categories use sans-serif-medium.
-private val SettingsListTypography = Ios27ListTypography(
+internal val SettingsListTypography = Ios27ListTypography(
     title = Ios27Tokens.Type.Body.copy(fontWeight = FontWeight.Medium),
     sectionWeight = FontWeight.Medium,
 )
@@ -98,6 +125,15 @@ private fun ActivationPage(activity: MainActivity) {
     var panelAdjustment by rememberSaveable { mutableStateOf(PanelAdjustment.TONE) }
     var panelInspectorVisible by rememberSaveable { mutableStateOf(false) }
     var logInspectorVisible by rememberSaveable { mutableStateOf(false) }
+    var popupTarget by remember { mutableStateOf<MaterialPopupTarget?>(null) }
+    var popupMounted by remember { mutableStateOf(false) }
+    var lastPopupTarget by remember { mutableStateOf(MaterialPopupTarget.PANEL) }
+    if (popupTarget != null) lastPopupTarget = popupTarget!!
+    var panelAnchorRect by remember { mutableStateOf(Rect.Zero) }
+    var settingsAnchorRect by remember { mutableStateOf(Rect.Zero) }
+    var panelAnchorView by remember { mutableStateOf<View?>(null) }
+    var settingsAnchorView by remember { mutableStateOf<View?>(null) }
+    var modalOrigin by remember { mutableStateOf(Offset.Zero) }
     var iconColorStream by rememberSaveable { mutableIntStateOf(0) }
     var iconColorVisible by rememberSaveable { mutableStateOf(false) }
     var iconColorRequest by rememberSaveable { mutableIntStateOf(0) }
@@ -105,13 +141,20 @@ private fun ActivationPage(activity: MainActivity) {
     val panelScroll = rememberScrollState()
     val shortcutsScroll = rememberScrollState()
     val settingsScroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
     val selectTab = rememberUpdatedState<(Int) -> Unit> { index ->
+        popupTarget = null
+        popupMounted = false
         if (index != tab) {
             tab = index
             activity.window.decorView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
     }
     val onTabSelected = remember { { index: Int -> selectTab.value(index) } }
+    val appearance = LocalSettingsAppearance.current
+    LaunchedEffect(appearance.native) {
+        if (appearance.native != null) popupMounted = false
+    }
     fun saveSettings(value: PanelSettings) {
         settings = value
         PanelSettings.save(context, value)
@@ -120,21 +163,25 @@ private fun ActivationPage(activity: MainActivity) {
         ActivityResultContracts.CreateDocument("text/plain"),
     ) { destination ->
         if (destination == null) return@rememberLauncherForActivityResult
-        val result = runCatching {
-            val source = PanelSettings.uri.buildUpon().path("debug-log").build()
-            val input = context.contentResolver.openInputStream(source)
-                ?: error("Unable to open diagnostic snapshot")
-            input.use { stream ->
-                val output = context.contentResolver.openOutputStream(destination, "w")
-                    ?: error("Unable to open destination")
-                output.use { stream.copyTo(it) }
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val source = PanelSettings.uri.buildUpon().path("debug-log").build()
+                    val input = context.contentResolver.openInputStream(source)
+                        ?: error("Unable to open diagnostic snapshot")
+                    input.use { stream ->
+                        val output = context.contentResolver.openOutputStream(destination, "w")
+                            ?: error("Unable to open destination")
+                        output.use { stream.copyTo(it) }
+                    }
+                }
             }
+            Toast.makeText(
+                context,
+                if (result.isSuccess) "日志已保存" else "日志保存失败",
+                Toast.LENGTH_SHORT,
+            ).show()
         }
-        Toast.makeText(
-            context,
-            if (result.isSuccess) "日志已保存" else "日志保存失败",
-            Toast.LENGTH_SHORT,
-        ).show()
     }
 
     LaunchedEffect(Unit) {
@@ -146,21 +193,8 @@ private fun ActivationPage(activity: MainActivity) {
         }
     }
 
-    LaunchedEffect(activity, dark) {
-        activity.window.statusBarColor = android.graphics.Color.TRANSPARENT
-        activity.window.navigationBarColor = android.graphics.Color.TRANSPARENT
-        val lightBars = if (dark) 0 else {
-            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-        }
-        activity.window.insetsController?.setSystemBarsAppearance(
-            lightBars,
-            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-        )
-    }
-
     SettingsPageTheme(dark) {
+        ConfigureSoundbarSystemBars(activity, dark)
         SettingsPageScaffold(
             scrollState = when (tab) {
                 0 -> panelScroll
@@ -200,6 +234,62 @@ private fun ActivationPage(activity: MainActivity) {
                     onDismiss = { logInspectorVisible = false },
                     onLevelSelected = { saveSettings(settings.copy(hookLogLevel = it)) },
                 )
+                Box(Modifier.fillMaxSize().onGloballyPositioned { modalOrigin = it.positionInWindow() }) {
+                    val target = lastPopupTarget
+                    val targetMaterial = when (target) {
+                        MaterialPopupTarget.PANEL -> settings.materialStyle()
+                        MaterialPopupTarget.SETTINGS -> appearance.material
+                    }
+                    val onSelectMaterial: (MaterialStyle) -> Unit = { style ->
+                        when (target) {
+                            MaterialPopupTarget.PANEL -> saveSettings(settings.withMaterialStyle(style))
+                            MaterialPopupTarget.SETTINGS -> appearance.onMaterialChange(style)
+                        }
+                    }
+                    if (appearance.native != null) {
+                        NativeMaterialPopupMenu(
+                            expanded = popupTarget != null,
+                            anchorView = when (target) {
+                                MaterialPopupTarget.PANEL -> panelAnchorView
+                                MaterialPopupTarget.SETTINGS -> settingsAnchorView
+                            },
+                            selected = targetMaterial,
+                            onSelect = onSelectMaterial,
+                            onDismissRequest = { popupTarget = null },
+                        )
+                    } else {
+                        val anchorWindow = when (target) {
+                            MaterialPopupTarget.PANEL -> panelAnchorRect
+                            MaterialPopupTarget.SETTINGS -> settingsAnchorRect
+                        }
+                        val actions = MaterialStyle.entries.map { candidate ->
+                            GlassMenuAction(
+                                text = candidate.title,
+                                selected = candidate == targetMaterial,
+                                onClick = {
+                                    onSelectMaterial(candidate)
+                                    popupTarget = null
+                                },
+                            )
+                        }
+                        val colors = LocalIos27PageColors.current
+                        GlassBackdropProvider(backdrop) {
+                            GlassMenuMaterialScope {
+                                GlassMorphMenu(
+                                    expanded = popupTarget != null && anchorWindow != Rect.Zero,
+                                    anchor = anchorWindow.translate(-modalOrigin),
+                                    actions = actions,
+                                    dark = dark,
+                                    onDismiss = { popupTarget = null },
+                                    onReturnComplete = { if (popupTarget == null) popupMounted = false },
+                                    highlightStyle = currentGlassHighlight(),
+                                    sourceSurface = { MaterialPopupValue(targetMaterial, colors.secondaryLabel) },
+                                    sourceContent = { MaterialPopupValue(targetMaterial, colors.secondaryLabel) },
+                                )
+                            }
+                        }
+                    }
+                }
             },
         ) { topPadding ->
             SettingsTabPageTransition(tab, Modifier.fillMaxSize()) { page ->
@@ -215,15 +305,39 @@ private fun ActivationPage(activity: MainActivity) {
                 ) {
                     Ios27PageHeader(SettingsTab.entries[page].title, compact = false)
                     if (page == 0) {
+                        MaterialSection(
+                            settings = settings,
+                            hideMaterialValue = appearance.native == null && popupMounted && lastPopupTarget == MaterialPopupTarget.PANEL,
+                            onChange = ::saveSettings,
+                            onMaterialAnchorRect = { panelAnchorRect = it },
+                            onMaterialAnchorView = { panelAnchorView = it },
+                            onMaterialAnchorViewRelease = { if (panelAnchorView === it) panelAnchorView = null },
+                            onOpenMaterialMenu = {
+                                if (appearance.native == null && panelAnchorRect != Rect.Zero) popupMounted = true
+                                popupTarget = MaterialPopupTarget.PANEL
+                            },
+                            onOpenTone = {
+                                panelAdjustment = PanelAdjustment.TONE
+                                panelInspectorVisible = true
+                            },
+                        )
                         Ios27ListSection(title = "调节参数") {
-                            SettingsListRows(PanelAdjustment.entries) { adjustment ->
-                                Ios27ListRow(title = adjustment.title, onClick = {
-                                    panelAdjustment = adjustment
-                                    panelInspectorVisible = true
-                                })
+                            val adjustments = listOf(PanelAdjustment.RADIUS, PanelAdjustment.LENGTH, PanelAdjustment.POSITION)
+                            SettingsListRows(adjustments) { adjustment ->
+                                Ios27ListRow(
+                                    title = adjustment.title,
+                                    onClick = {
+                                        panelAdjustment = adjustment
+                                        panelInspectorVisible = true
+                                    },
+                                )
                             }
                         }
-                        AppearanceSection(settings, ::saveSettings)
+                        AppearanceSection(
+                            settings = settings,
+                            lifecycle = activity.lifecycle,
+                            onChange = ::saveSettings,
+                        )
                         VolumeIconColorSection(settings, onReset = {
                             saveSettings(settings.copy(mediaIconColor = null, ringerIconColor = null,
                                 notificationIconColor = null, alarmIconColor = null, callIconColor = null))
@@ -286,8 +400,17 @@ private fun ActivationPage(activity: MainActivity) {
                             }
                         }
                         Ios27ListSection(title = "界面") {
-                            val appearance = LocalSettingsAppearance.current
-                            SettingSwitchRow("液态玻璃", appearance.liquidGlass, appearance.onChange)
+                            MaterialPopupRow(
+                                selected = appearance.material,
+                                hideValue = appearance.native == null && popupMounted && lastPopupTarget == MaterialPopupTarget.SETTINGS,
+                                onAnchorRect = { settingsAnchorRect = it },
+                                onAnchorView = { settingsAnchorView = it },
+                                onAnchorViewRelease = { if (settingsAnchorView === it) settingsAnchorView = null },
+                                onClick = {
+                                    if (appearance.native == null && settingsAnchorRect != Rect.Zero) popupMounted = true
+                                    popupTarget = MaterialPopupTarget.SETTINGS
+                                },
+                            )
                         }
                         Ios27ListSection(title = "日志") {
                             SettingsListRows(listOf(false, true)) { export ->
@@ -300,6 +423,12 @@ private fun ActivationPage(activity: MainActivity) {
                                     onClick = { logInspectorVisible = true },
                                 )
                             }
+                        }
+                        Ios27ListSection(title = "支持") {
+                            Ios27ListRow(
+                                title = "赞助",
+                                onClick = { activity.startActivity(SponsorActivity.createIntent(activity)) },
+                            )
                         }
                         Ios27ListSection(title = "关于") {
                             val colors = LocalIos27PageColors.current
@@ -323,15 +452,39 @@ private fun ActivationPage(activity: MainActivity) {
 }
 
 @Composable
-private fun SettingsPageTheme(dark: Boolean, content: @Composable () -> Unit) {
+internal fun SettingsPageTheme(dark: Boolean, content: @Composable () -> Unit) {
     Ios27PageTheme(darkTheme = dark, surface = Ios27PageSurface.Grouped) {
         val colors = LocalIos27PageColors.current
-        GlassTheme(standard = GlassStandard.Ios27, darkTheme = dark,
+        val standard = LocalSettingsAppearance.current.material.toGlassStandard()
+        GlassTheme(standard = standard, darkTheme = dark,
             accentColor = colors.accent, backgroundColor = colors.page, content = content)
     }
 }
 
+@Composable
+internal fun ConfigureSoundbarSystemBars(activity: ComponentActivity, dark: Boolean) {
+    val colors = LocalIos27PageColors.current
+    DisposableEffect(activity, dark) {
+        val barStyle = if (dark) {
+            SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        }
+        activity.enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+        activity.window.isNavigationBarContrastEnforced = false
+        onDispose {}
+    }
+    DisposableEffect(activity, colors.page) {
+        activity.window.setBackgroundDrawable(ColorDrawable(colors.page.toArgb()))
+        onDispose {}
+    }
+}
+
+private enum class MaterialPopupTarget { PANEL, SETTINGS }
+
 private enum class MaintenanceRow { STATUS, ENABLED, ICON }
+private enum class MaterialSectionRow { STYLE, TONE, DISPERSION, HIGHLIGHT }
+
 private enum class PanelAdjustment(val title: String) {
     TONE("底色"),
     RADIUS("圆角"),
@@ -349,29 +502,118 @@ private fun PanelAdjustmentControls(
 ) {
     // Dragging only recomposes this group. Persist once on release instead of
     // blocking every drag frame with preferences, LSPosed IPC and notifyChange.
-    var tone by remember(settings.tone) { mutableStateOf(settings.tone) }
-    var darkTone by remember(settings.darkTone) { mutableStateOf(settings.darkTone) }
+    var panelTone by remember(settings.liquidGlassMaterial, settings.tone, settings.liquidPanelTone) {
+        mutableStateOf(if (settings.liquidGlassMaterial) settings.liquidPanelTone else settings.tone)
+    }
+    var panelDarkTone by remember(settings.liquidGlassMaterial, settings.darkTone, settings.liquidPanelDarkTone) {
+        mutableStateOf(if (settings.liquidGlassMaterial) settings.liquidPanelDarkTone else settings.darkTone)
+    }
+    var sliderTone by remember(settings.liquidGlassMaterial, settings.nativeSliderTone, settings.liquidSliderTone) {
+        mutableStateOf(if (settings.liquidGlassMaterial) settings.liquidSliderTone else settings.nativeSliderTone)
+    }
+    var sliderDarkTone by remember(settings.liquidGlassMaterial, settings.nativeSliderDarkTone, settings.liquidSliderDarkTone) {
+        mutableStateOf(if (settings.liquidGlassMaterial) settings.liquidSliderDarkTone else settings.nativeSliderDarkTone)
+    }
+    var panelOpacity by remember(settings.liquidGlassMaterial, settings.nativePanelOpacity, settings.liquidPanelOpacity) {
+        mutableStateOf(settings.panelTintOpacity())
+    }
+    var sliderOpacity by remember(settings.liquidGlassMaterial, settings.nativeSliderOpacity, settings.liquidSliderOpacity) {
+        mutableStateOf(settings.sliderTintOpacity())
+    }
     var radiusScale by remember(settings.radiusScale) { mutableStateOf(settings.radiusScale) }
     var lengthScale by remember(settings.lengthScale) { mutableStateOf(settings.lengthScale) }
     var portraitPosition by remember(settings.portraitPosition) { mutableStateOf(settings.portraitPosition) }
     var landscapePosition by remember(settings.landscapePosition) { mutableStateOf(settings.landscapePosition) }
     when (adjustment) {
-        PanelAdjustment.TONE -> Ios27ListSection {
-            SettingsListRows(listOf(false, true)) { dark ->
-                if (dark) {
-                    SettingsSlider(
-                        title = "深色模式底色", value = (darkTone + 1f) / 2f,
-                        onValueChange = { darkTone = it * 2f - 1f },
-                        onValueChangeFinished = { onChange(settings.copy(darkTone = darkTone)) },
-                        onReset = { darkTone = 0f; onChange(settings.copy(darkTone = 0f)) },
-                    )
-                } else {
-                    SettingsSlider(
-                        title = "浅色模式底色", value = (tone + 1f) / 2f,
-                        onValueChange = { tone = it * 2f - 1f },
-                        onValueChangeFinished = { onChange(settings.copy(tone = tone)) },
-                        onReset = { tone = 0f; onChange(settings.copy(tone = 0f)) },
-                    )
+        PanelAdjustment.TONE -> {
+            val isLiquid = settings.liquidGlassMaterial
+            val modeLabel = if (isLiquid) "液态玻璃" else "原生材质"
+            val panelEnabled = settings.panelTintEnabled()
+            val sliderEnabled = settings.sliderTintEnabled()
+            Ios27ListSection(title = "面板 · $modeLabel") {
+                val rows = if (panelEnabled) listOf(0, 1, 2, 3) else listOf(0)
+                SettingsListRows(rows) { row ->
+                    when (row) {
+                        0 -> SettingSwitchRow("启用底色", panelEnabled) { enabled ->
+                            onChange(if (isLiquid) settings.copy(liquidGlassTint = enabled) else settings.copy(nativePanelTint = enabled))
+                        }
+                        1 -> SettingsSlider(
+                            title = "透明度", value = panelOpacity, defaultValue = PanelSettings.DEFAULT_TINT_OPACITY,
+                            onValueChange = { panelOpacity = it },
+                            onValueChangeFinished = {
+                                onChange(if (isLiquid) settings.copy(liquidPanelOpacity = panelOpacity) else settings.copy(nativePanelOpacity = panelOpacity))
+                            },
+                            onReset = {
+                                panelOpacity = PanelSettings.DEFAULT_TINT_OPACITY
+                                onChange(if (isLiquid) settings.copy(liquidPanelOpacity = PanelSettings.DEFAULT_TINT_OPACITY) else settings.copy(nativePanelOpacity = PanelSettings.DEFAULT_TINT_OPACITY))
+                            },
+                        )
+                        2 -> SettingsSlider(
+                            title = "浅色模式", value = (panelTone + 1f) / 2f,
+                            onValueChange = { panelTone = it * 2f - 1f },
+                            onValueChangeFinished = {
+                                onChange(if (isLiquid) settings.copy(liquidPanelTone = panelTone) else settings.copy(tone = panelTone))
+                            },
+                            onReset = {
+                                panelTone = 0f
+                                onChange(if (isLiquid) settings.copy(liquidPanelTone = 0f) else settings.copy(tone = 0f))
+                            },
+                        )
+                        else -> SettingsSlider(
+                            title = "深色模式", value = (panelDarkTone + 1f) / 2f,
+                            onValueChange = { panelDarkTone = it * 2f - 1f },
+                            onValueChangeFinished = {
+                                onChange(if (isLiquid) settings.copy(liquidPanelDarkTone = panelDarkTone) else settings.copy(darkTone = panelDarkTone))
+                            },
+                            onReset = {
+                                panelDarkTone = 0f
+                                onChange(if (isLiquid) settings.copy(liquidPanelDarkTone = 0f) else settings.copy(darkTone = 0f))
+                            },
+                        )
+                    }
+                }
+            }
+            Ios27ListSection(title = "音量条与快捷按钮 · $modeLabel") {
+                val rows = if (sliderEnabled) listOf(0, 1, 2, 3) else listOf(0)
+                SettingsListRows(rows) { row ->
+                    when (row) {
+                        0 -> SettingSwitchRow("启用底色", sliderEnabled) { enabled ->
+                            onChange(if (isLiquid) settings.copy(liquidSliderTint = enabled) else settings.copy(nativeSliderTint = enabled))
+                        }
+                        1 -> SettingsSlider(
+                            title = "透明度", value = sliderOpacity, defaultValue = PanelSettings.DEFAULT_TINT_OPACITY,
+                            onValueChange = { sliderOpacity = it },
+                            onValueChangeFinished = {
+                                onChange(if (isLiquid) settings.copy(liquidSliderOpacity = sliderOpacity) else settings.copy(nativeSliderOpacity = sliderOpacity))
+                            },
+                            onReset = {
+                                sliderOpacity = PanelSettings.DEFAULT_TINT_OPACITY
+                                onChange(if (isLiquid) settings.copy(liquidSliderOpacity = PanelSettings.DEFAULT_TINT_OPACITY) else settings.copy(nativeSliderOpacity = PanelSettings.DEFAULT_TINT_OPACITY))
+                            },
+                        )
+                        2 -> SettingsSlider(
+                            title = "浅色模式", value = (sliderTone + 1f) / 2f,
+                            onValueChange = { sliderTone = it * 2f - 1f },
+                            onValueChangeFinished = {
+                                onChange(if (isLiquid) settings.copy(liquidSliderTone = sliderTone) else settings.copy(nativeSliderTone = sliderTone))
+                            },
+                            onReset = {
+                                sliderTone = 0f
+                                onChange(if (isLiquid) settings.copy(liquidSliderTone = 0f) else settings.copy(nativeSliderTone = 0f))
+                            },
+                        )
+                        else -> SettingsSlider(
+                            title = "深色模式", value = (sliderDarkTone + 1f) / 2f,
+                            onValueChange = { sliderDarkTone = it * 2f - 1f },
+                            onValueChangeFinished = {
+                                onChange(if (isLiquid) settings.copy(liquidSliderDarkTone = sliderDarkTone) else settings.copy(nativeSliderDarkTone = sliderDarkTone))
+                            },
+                            onReset = {
+                                sliderDarkTone = 0f
+                                onChange(if (isLiquid) settings.copy(liquidSliderDarkTone = 0f) else settings.copy(nativeSliderDarkTone = 0f))
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -414,18 +656,144 @@ private fun PanelAdjustmentControls(
 }
 
 @Composable
-private fun AppearanceSection(settings: PanelSettings, onChange: (PanelSettings) -> Unit) {
+private fun MaterialPopupValue(selected: MaterialStyle, color: Color, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = selected.title,
+            style = Ios27Tokens.Type.Body,
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+        )
+        Ios27IndicatorGlyph(
+            variant = Ios27IndicatorVariant.PopupMenu,
+            color = color,
+        )
+    }
+}
+
+@Composable
+private fun MaterialPopupRow(
+    selected: MaterialStyle,
+    hideValue: Boolean = false,
+    onAnchorRect: (Rect) -> Unit,
+    onAnchorView: (View) -> Unit,
+    onAnchorViewRelease: (View) -> Unit,
+    onClick: () -> Unit,
+) {
+    val colors = LocalIos27PageColors.current
+    val nativeSession = LocalSettingsAppearance.current.native
+    Ios27ListRow(
+        title = "材质",
+        disclosure = false,
+        onClick = onClick,
+        trailing = {
+            Box(
+                modifier = Modifier.onGloballyPositioned { onAnchorRect(it.boundsInWindow()) },
+                contentAlignment = Alignment.Center,
+            ) {
+                androidx.compose.runtime.key(nativeSession) {
+                    AndroidView(
+                        factory = { View(nativeSession?.context ?: it) },
+                        modifier = Modifier.matchParentSize(),
+                        update = onAnchorView,
+                        onRelease = onAnchorViewRelease,
+                    )
+                }
+                MaterialPopupValue(
+                    selected = selected,
+                    color = colors.secondaryLabel,
+                    modifier = Modifier.graphicsLayer { alpha = if (hideValue) 0f else 1f },
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun MaterialSection(
+    settings: PanelSettings,
+    hideMaterialValue: Boolean,
+    onChange: (PanelSettings) -> Unit,
+    onMaterialAnchorRect: (Rect) -> Unit,
+    onMaterialAnchorView: (View) -> Unit,
+    onMaterialAnchorViewRelease: (View) -> Unit,
+    onOpenMaterialMenu: () -> Unit,
+    onOpenTone: () -> Unit,
+) {
+    var dispersion by remember(settings.dispersion) { mutableStateOf(settings.dispersion) }
+    val toneDetail = when {
+        !settings.panelTintEnabled() && !settings.sliderTintEnabled() -> "已关闭"
+        !settings.panelTintEnabled() -> "仅音量条"
+        !settings.sliderTintEnabled() -> "仅面板"
+        else -> null
+    }
+    val rows = buildList {
+        add(MaterialSectionRow.STYLE)
+        add(MaterialSectionRow.TONE)
+        if (settings.materialStyle() != MaterialStyle.COLOR_OS_17) add(MaterialSectionRow.DISPERSION)
+        if (settings.materialStyle() == MaterialStyle.COLOR_OS_17) add(MaterialSectionRow.HIGHLIGHT)
+    }
+    Ios27ListSection(title = "材质") {
+        SettingsListRows(rows) { row ->
+            when (row) {
+                MaterialSectionRow.STYLE -> MaterialPopupRow(
+                    selected = settings.materialStyle(),
+                    hideValue = hideMaterialValue,
+                    onAnchorRect = onMaterialAnchorRect,
+                    onAnchorView = onMaterialAnchorView,
+                    onAnchorViewRelease = onMaterialAnchorViewRelease,
+                    onClick = onOpenMaterialMenu,
+                )
+                MaterialSectionRow.TONE -> Ios27ListRow(
+                    title = "底色",
+                    detail = toneDetail,
+                    onClick = onOpenTone,
+                )
+                MaterialSectionRow.DISPERSION -> SettingsSlider(
+                    title = "色散",
+                    value = dispersion,
+                    defaultValue = PanelSettings.DEFAULT_DISPERSION,
+                    onValueChange = { dispersion = it },
+                    onValueChangeFinished = { onChange(settings.copy(dispersion = dispersion)) },
+                    onReset = {
+                        dispersion = PanelSettings.DEFAULT_DISPERSION
+                        onChange(settings.copy(dispersion = PanelSettings.DEFAULT_DISPERSION))
+                    },
+                )
+                MaterialSectionRow.HIGHLIGHT -> SettingSwitchRow(
+                    title = "流光轮廓",
+                    checked = settings.borderHighlight,
+                ) { onChange(settings.copy(borderHighlight = it)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppearanceSection(
+    settings: PanelSettings,
+    lifecycle: Lifecycle,
+    onChange: (PanelSettings) -> Unit,
+) {
     val context = LocalContext.current
     var gameScopeReady by remember { mutableStateOf(ActivationStatus.hasGameScope()) }
-    LaunchedEffect(settings.hideMultiAppVolume) {
-        while (settings.hideMultiAppVolume) {
-            gameScopeReady = ActivationStatus.hasGameScope()
-            delay(2_000L)
+    LaunchedEffect(gameScopeReady, lifecycle) {
+        if (gameScopeReady) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (!gameScopeReady) {
+                gameScopeReady = ActivationStatus.hasGameScope()
+                if (gameScopeReady) break
+                delay(2_000L)
+            }
         }
     }
     Ios27ListSection(title = "显示") {
-        val switches = listOf(
-            SwitchSetting("流光轮廓", settings.borderHighlight) { onChange(settings.copy(borderHighlight = it)) },
+        val items = listOf(
             SwitchSetting("禁用音量条粗细效果", !settings.autoThin) { onChange(settings.copy(autoThin = !it)) },
             SwitchSetting("隐藏音量名称", settings.hideLabels) { onChange(settings.copy(hideLabels = it)) },
             SwitchSetting("关闭游戏时的自动多应用音量条", settings.hideMultiAppVolume) { onChange(settings.copy(hideMultiAppVolume = it)) },
@@ -435,15 +803,15 @@ private fun AppearanceSection(settings: PanelSettings, onChange: (PanelSettings)
                 if (it) Toast.makeText(context, "首次使用请在 LSPosed 勾选系统框架（system）并重启手机", Toast.LENGTH_LONG).show()
             },
         )
-        SettingsListRows(switches) { row ->
+        SettingsListRows(items) { row ->
             SettingSwitchRow(row.title, row.checked, row.onCheckedChange)
         }
     }
-    if (settings.hideMultiAppVolume && !gameScopeReady) {
-        Ios27ListSection(title = "应用音量条") {
+    if (!gameScopeReady) {
+        Ios27ListSection(title = "游戏内音量条") {
             Ios27ListRow(
                 title = "授权游戏助手作用域",
-                detail = "首次授权后，隐藏开关才能对游戏中的应用音量条生效",
+                detail = "授权后，游戏内音量条才能使用模块效果，并支持隐藏自动多应用音量条",
                 onClick = {
                     ActivationStatus.requestGameScope(context) { error ->
                         android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -481,7 +849,7 @@ private fun SettingsSlider(
         if (LocalSettingsAppearance.current.native != null) {
             NativeSettingsSlider(title, value, onValueChange, onValueChangeFinished)
         } else {
-            val backdrop = rememberCanvasBackdrop { drawRect(colors.group) }
+            val backdrop = if (colors.group.alpha < 1f) null else rememberCanvasBackdrop { drawRect(colors.group) }
             GlassSlider(
                 value = value, backdrop = backdrop,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = Ios27Tokens.RowPadding.dp)
@@ -527,7 +895,7 @@ private fun SettingSwitchRow(title: String, checked: Boolean, onCheckedChange: (
         return
     }
     val colors = LocalIos27PageColors.current
-    val backdrop = rememberCanvasBackdrop { drawRect(colors.group) }
+    val backdrop = if (colors.group.alpha < 1f) null else rememberCanvasBackdrop { drawRect(colors.group) }
     val light = colors.page != Ios27Tokens.PageDark
     Ios27ListRow(title, trailing = {
         GlassSwitch(

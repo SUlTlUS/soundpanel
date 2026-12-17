@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.TextView
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import java.util.IdentityHashMap
 
@@ -48,29 +49,37 @@ internal object NativePanelLayout {
     private val toneAmounts = WeakHashMap<View, Float>()
     private val radiusScales = WeakHashMap<View, Float>()
     private val borderHighlights = WeakHashMap<View, Boolean>()
+    private val liquidGlassMaterials = WeakHashMap<View, Boolean>()
+    private val panelSettings = WeakHashMap<View, PanelSettings>()
     private data class LabelState(val height: Int, val visibility: Int, val minimumHeight: Int)
     private val labelStates = WeakHashMap<TextView, LabelState>()
     private val recyclerHeights = WeakHashMap<View, Int>()
     private data class RecyclerHorizontalState(
-        val width: Int, val left: Int, val right: Int, val start: Int, val end: Int,
+        val width: Int, val left: Int, val right: Int, val start: Int, val end: Int, val top: Int, val goneTop: Int?,
     )
     private val recyclerHorizontalStates = WeakHashMap<View, RecyclerHorizontalState>()
     private val hiddenLabels = WeakHashMap<View, Boolean>()
     private val preDrawListeners = WeakHashMap<View, Pair<ViewTreeObserver, ViewTreeObserver.OnPreDrawListener>>()
     private val deferredApplies = WeakHashMap<View, Pair<ViewTreeObserver, ViewTreeObserver.OnPreDrawListener>>()
     private var labelExtentPx = 0
-    var activeNative: Any? = null
-        private set
+    private var activeNativeRef: WeakReference<Any>? = null
+    var activeNative: Any?
+        get() = activeNativeRef?.get()
+        private set(value) { activeNativeRef = value?.let(::WeakReference) }
     private val corners = listOf("LeftTopCornerRadius", "RightTopCornerRadius", "LeftBottomCornerRadius", "RightBottomCornerRadius")
-    var activeRoot: ViewGroup? = null
-        private set
+    private var activeRootRef: WeakReference<ViewGroup>? = null
+    var activeRoot: ViewGroup?
+        get() = activeRootRef?.get()
+        private set(value) { activeRootRef = value?.let(::WeakReference) }
 
     fun restoreMaterialAfterNativeRefresh(config: Any) {
-        if (activeRoot == null) return
+        val liquidConfig = NativeLiquidGlass.restoreAfterNativeRefresh(config)
+        val root = activeRoot ?: return
         val shared = NativeVolumeSurface.restoreAfterNativeRefresh(config)
         radii[config]?.let { state -> corners.forEach { Reflect.call(config, "set$it", state.radius) } }
-        if (NativeMaterial.restoreAfterNativeRefresh(config) && !shared) {
-            NativePanelTone.apply(config, NativeSurfacePreset.panelAdjustment(toneAmounts[activeRoot] ?: 0f))
+        if (NativeMaterial.restoreAfterNativeRefresh(config) && !shared && !liquidConfig &&
+            liquidGlassMaterials[root] != true && panelSettings[root]?.panelTintEnabled() != false) {
+            NativePanelTone.apply(config, NativeSurfacePreset.panelAdjustment(toneAmounts[root] ?: 0f), panelSettings[root]?.panelTintAlphaScale() ?: 1f)
         }
     }
 
@@ -80,9 +89,9 @@ internal object NativePanelLayout {
             restore(native)
             return
         }
-        val tone = settings.toneFor(root.context)
+        val tone = settings.panelToneFor(root.context)
         NativePanelPosition.apply(native, settings)
-        captureCollapsedCapsule(native, root, tone)
+        captureCollapsedCapsule(native, root, settings)
         val original = root.layoutParams
         if (original !is FrameLayout.LayoutParams) return
         if (collapsedCapsules[root] == null) return
@@ -94,6 +103,9 @@ internal object NativePanelLayout {
         toneAmounts[root] = tone
         radiusScales[root] = settings.radiusScale
         borderHighlights[root] = settings.borderHighlight
+        liquidGlassMaterials[root] = settings.liquidGlassMaterial
+        panelSettings[root] = settings
+        if (!settings.liquidGlassMaterial) NativeLiquidGlass.restoreAll()
         activeLeftSide = NativePanelMotion.isLeftSide(root)
         hiddenLabels[root] = settings.hideLabels
         ModuleDebugLog.d("GlassSoundbar", "Panel settings read: tone=$tone uiMode=${root.resources.configuration.uiMode} lightTone=${settings.tone} darkTone=${settings.darkTone} radiusScale=${settings.radiusScale} profile=${DeviceProfile.current}")
@@ -158,6 +170,8 @@ internal object NativePanelLayout {
         toneAmounts.remove(root)
         radiusScales.remove(root)
         borderHighlights.remove(root)
+        liquidGlassMaterials.remove(root)
+        panelSettings.remove(root)
         NativeVolumeSurface.restore()
         hiddenLabels.remove(root)
         labelStates.forEach { (label, state) ->
@@ -180,6 +194,8 @@ internal object NativePanelLayout {
                 lp.rightMargin = state.right
                 lp.marginStart = state.start
                 lp.marginEnd = state.end
+                lp.topMargin = state.top
+                if (state.goneTop != null) runCatching { Reflect.set(lp, "goneTopMargin", state.goneTop) }
                 recycler.layoutParams = lp
             }
             recyclerHeights.remove(recycler)?.let { height ->
@@ -266,8 +282,12 @@ internal object NativePanelLayout {
                 NativeVolumeSurface.capture(slider, tone, material(native))
             }
         }
-        rows.filterNotNull().forEach { row ->
-            (Reflect.call(row, "getSlider") as? View)?.let(NativeVolumeSurface::bindSlider)
+        rows.forEach { r ->
+            if (r != null) {
+                (Reflect.call(r, "getSlider") as? View)?.let { s ->
+                    NativeVolumeSurface.bindSlider(s, liquidGlassMaterials[root] == true, panelSettings[root])
+                }
+            }
         }
         // Match the ROM animator's settled spacing using this device's own
         // layout/resources. If SystemUI has not produced reliable dimensions
@@ -300,7 +320,6 @@ internal object NativePanelLayout {
         val panelHeight = if (hiddenLabels[root] == true) {
             PanelContentGeometry.symmetricHeight(visibleSliderHeight, inset)
         } else (recyclerTranslationY + rowsHeight + inset).toInt()
-        val expandedSliderCenterLocal = inset + visibleSliderHeight / 2f
 
         // All required geometry must exist before touching the dialog layout.
         // This prevents a ROM-specific reflection/material failure from leaving
@@ -318,7 +337,7 @@ internal object NativePanelLayout {
             width = panelWidth
             height = panelHeight
             gravity = Gravity.TOP or (if (activeLeftSide) Gravity.LEFT else Gravity.RIGHT)
-            topMargin = (anchor.exactCenterY() - parentTop - root.translationY - expandedSliderCenterLocal).toInt().coerceAtLeast(0)
+            topMargin = PanelContentGeometry.topMargin((anchor.top - root.translationY).toInt(), padding, parentTop)
             if (activeLeftSide) {
                 leftMargin = (anchor.left - parentLeft - padding).toInt().coerceAtLeast(0)
                 rightMargin = 0
@@ -342,15 +361,18 @@ internal object NativePanelLayout {
         // shrinks, that list overflows left and leaves the last slider's touch
         // region outside its parent. Resize the expanded list with the panel.
         val recyclerLp = recycler.layoutParams as ViewGroup.MarginLayoutParams
+        val goneTop = Reflect.fieldOrNull(recyclerLp, "goneTopMargin") as? Int
         recyclerHorizontalStates.getOrPut(recycler) {
             RecyclerHorizontalState(recyclerLp.width, recyclerLp.leftMargin, recyclerLp.rightMargin,
-                recyclerLp.marginStart, recyclerLp.marginEnd)
+                recyclerLp.marginStart, recyclerLp.marginEnd, recyclerLp.topMargin, goneTop)
         }
         recyclerLp.width = panelWidth
         recyclerLp.leftMargin = 0
         recyclerLp.rightMargin = 0
         recyclerLp.marginStart = 0
         recyclerLp.marginEnd = 0
+        recyclerLp.topMargin = 0
+        if (goneTop != null) runCatching { Reflect.set(recyclerLp, "goneTopMargin", 0) }
         recycler.layoutParams = recyclerLp
         recycler.translationY = recyclerTranslationY
         root.layoutParams = finalLp
@@ -375,12 +397,19 @@ internal object NativePanelLayout {
                 val config = Reflect.call(proxy, "getBlurConfig")!!
                 radii.getOrPut(config) { CornerState(corners.map { Reflect.call(config, "get$it") as Float }, radius) }
                     .radius = radius
-                runCatching { NativeMaterial.apply(proxy, root, radius, borderHighlights[root] != false) }.onFailure {
+                val amount = toneAmounts[root] ?: 0f
+                val liquidGlass = liquidGlassMaterials[root] == true
+                val glassStyle = panelSettings[root]?.glassStyle ?: LiquidGlassStyle.IOS27
+                val tintEnabled = panelSettings[root]?.panelTintEnabled() != false
+                val dispersion = panelSettings[root]?.dispersion ?: PanelSettings.DEFAULT_DISPERSION
+                val panelOpacityScale = panelSettings[root]?.panelTintAlphaScale() ?: 1f
+                runCatching { NativeMaterial.apply(proxy, root, radius, borderHighlights[root] != false, liquidGlass, amount, glassStyle, tintEnabled, dispersion, panelOpacityScale) }.onFailure {
                     ModuleDebugLog.w("GlassSoundbar", "Panel stroke setup failed; applying tone independently", it)
                 }
-                val amount = toneAmounts[root] ?: 0f
                 runCatching {
-                    if (!NativeVolumeSurface.bindPanel(proxy)) NativePanelTone.apply(config, NativeSurfacePreset.panelAdjustment(amount))
+                    if (!NativeVolumeSurface.bindPanel(proxy, liquidGlass, glassStyle, amount, tintEnabled, panelOpacityScale) && !liquidGlass && tintEnabled) {
+                        NativePanelTone.apply(config, NativeSurfacePreset.panelAdjustment(amount), panelOpacityScale)
+                    }
                 }.onFailure {
                     ModuleDebugLog.e("GlassSoundbar", "Panel tone failed: amount=$amount", it)
                 }
@@ -431,7 +460,13 @@ internal object NativePanelLayout {
         return measuredRow(rows, attached = true) != null
     }
 
-    private fun captureCollapsedCapsule(native: Any, root: View, tone: Float) {
+    private fun captureCollapsedCapsule(native: Any, root: View, settings: PanelSettings) {
+        val tone = settings.panelToneFor(root.context)
+        val panelTintEnabled = settings.panelTintEnabled()
+        val panelOpacityScale = settings.panelTintAlphaScale()
+        val sliderTone = settings.sliderToneFor(root.context)
+        val sliderTintEnabled = settings.sliderTintEnabled()
+        val sliderOpacityScale = settings.sliderTintAlphaScale()
         collapsedCapsules.remove(root)
         collapsedRootBounds.remove(root)
         runCatching {
@@ -457,7 +492,7 @@ internal object NativePanelLayout {
                     if (!slider.getGlobalVisibleRect(visible) || visible.isEmpty) continue
                     val rect = visualCapsuleOnScreen(slider) ?: continue
                     if (!Rect.intersects(rect, visible) || !Rect.intersects(rect, rootRect)) continue
-                    NativeVolumeSurface.capture(slider, tone, material(native))
+                    NativeVolumeSurface.capture(slider, tone, material(native), panelTintEnabled, sliderTone, sliderTintEnabled, panelOpacityScale, sliderOpacityScale)
                     collapsedCapsules[root] = Rect(rect)
                     ModuleDebugLog.i(
                         "GlassSoundbar",
@@ -611,13 +646,16 @@ internal object NativePanelLayout {
                     preDrawListeners.remove(root)
                     return true
                 }
-                if (!hasAttachedExpandedRow(native)) {
+                val attachedAll = hasAttachedExpandedRow(native)
+                val changed = syncExpandedCapsule(native, root)
+                if (changed && passes < 4) {
+                    passes++
+                    return false
+                }
+                if (!attachedAll) {
                     waitPasses++
                     if (activeRoot === root && waitPasses < 12) return true
                 }
-                val changed = syncExpandedCapsule(native, root)
-                passes++
-                if (changed && passes < 4) return false
                 clearPreDrawSync(root)
                 if (activeRoot === root && Reflect.call(native, "isDismissing") != true) {
                     collapsedPanelWidth()?.let { NativePanelMotion.expand(root, it) }
@@ -635,7 +673,9 @@ internal object NativePanelLayout {
         val recycler = Reflect.field(native, "mVolumeRecyclerview") as ViewGroup
         val adapter = Reflect.field(native, "volumeListAdapter") ?: return
         val rows = (Reflect.call(adapter, "getPanelShowList") as? List<*>)?.filterNotNull() ?: return
-        rows.forEach { NativeVolumeSurface.bindSlider(Reflect.call(it, "getSlider") as View) }
+        val currentSettings = panelSettings[root]
+        val liquidGlass = liquidGlassMaterials[root] == true
+        rows.forEach { NativeVolumeSurface.bindSlider(Reflect.call(it, "getSlider") as View, liquidGlass, currentSettings) }
         val items = (0 until recycler.childCount).map(recycler::getChildAt) + listOfNotNull(boundItem)
         val labelId = root.resources.getIdentifier("volume_text", "id", "com.android.systemui")
         val labels = items.mapNotNull { it.findViewById<TextView>(labelId) }.distinct()

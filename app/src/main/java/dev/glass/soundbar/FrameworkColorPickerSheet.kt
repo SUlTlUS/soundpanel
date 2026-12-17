@@ -13,6 +13,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.zeaze.tianyinwallpaper.backdrop.Backdrop
 import com.zeaze.tianyinwallpaper.backdrop.backdrops.LayerBackdrop
+import dev.liquidglass.GlassBottomSheet
+import dev.liquidglass.GlassSheetSpec
 import dev.glass.soundbar.SettingsModalLayer as LiquidDialogLayer
 import dev.liquidglass.ios27.ios27AndroidPane
 
@@ -35,8 +37,28 @@ internal fun Ios27BottomSheetDialog(
     visible: Boolean = true,
     solidColor: Color? = null,
     exportPaintedSurface: Boolean = false,
+    sheetSpec: GlassSheetSpec? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    if (sheetSpec != null) {
+        Ios26ModalScope(backdrop, dark) {
+            GlassBottomSheet(
+                visible = visible,
+                onDismissRequest = onDismissRequest,
+                modifier = modifier,
+                dark = dark,
+                title = description,
+                scrimColor = scrimColor,
+                sheetSpec = sheetSpec,
+                exportedBackdrop = exportedBackdrop,
+                solidColor = solidColor,
+                exportPaintedSurface = exportPaintedSurface,
+                panelModifier = Modifier.ios27AndroidPane(description, onDismissRequest),
+                content = content,
+            )
+        }
+        return
+    }
     val glass = LocalSettingsAppearance.current.liquidGlass
     val bottomCorners = rememberSystemBottomCornerRadii()
     val shape = RoundedCornerShape(

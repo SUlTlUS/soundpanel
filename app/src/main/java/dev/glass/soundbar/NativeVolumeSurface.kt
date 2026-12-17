@@ -6,76 +6,311 @@ import android.graphics.drawable.LayerDrawable
 import android.view.View
 import java.util.IdentityHashMap
 
-/** Keep separate collapsed palettes for the track and the filled progress layer. */
+/** Keep separate palettes for the panel, slider track, and filled progress layer. */
 internal object NativeVolumeSurface {
     private data class Binding(val proxy: Any, val surface: NativePanelSurface)
     private var baseline: NativeSurfacePreset? = null
     private var progressBaseline: NativeSurfacePreset? = null
-    private var tone = 0f
+    private val buttonBaselines = IdentityHashMap<Any, NativeSurfacePreset>()
+    private var panelTone = 0f
+    private var panelTintEnabled = true
+    private var panelOpacityScale = 1f
+    private var sliderTone = 0f
+    private var sliderTintEnabled = true
+    private var sliderOpacityScale = 1f
     private val bindings = IdentityHashMap<Any, Binding>()
     private val backgrounds = IdentityHashMap<Drawable, Any>()
+    private val untintedConfigs = IdentityHashMap<Any, Boolean>()
     private var panelTint: GradientDrawable? = null
 
     fun hasBaseline(): Boolean = baseline != null
 
-    fun panelTint(radius: Float): GradientDrawable? = panelTint?.constantState?.newDrawable()?.mutate()?.let {
-        (it as GradientDrawable).apply {
-            setColor(NativeSurfacePreset.panelColor(panelTint!!.color!!.defaultColor, tone))
-            cornerRadius = radius
+    fun isUntintedDrawable(drawable: Drawable): Boolean =
+        backgrounds[drawable]?.let { untintedConfigs[it] == true } == true
+
+    fun panelTint(radius: Float): GradientDrawable? = if (!panelTintEnabled || panelOpacityScale <= 0.001f) null else {
+        panelTint?.constantState?.newDrawable()?.mutate()?.let {
+            (it as GradientDrawable).apply {
+                setColor(NativeSurfacePreset.panelColor(panelTint!!.color!!.defaultColor, panelTone, panelOpacityScale))
+                cornerRadius = radius
+            }
         }
     }
 
-    fun capture(slider: View, amount: Float, panelProxy: Any?) {
+    fun capture(
+        slider: View,
+        panelTone: Float,
+        panelProxy: Any?,
+        panelTintEnabled: Boolean = true,
+        sliderTone: Float = 0f,
+        sliderTintEnabled: Boolean = true,
+        panelOpacityScale: Float = 1f,
+        sliderOpacityScale: Float = 1f,
+    ) {
+        this.panelTone = panelTone
+        this.panelTintEnabled = panelTintEnabled
+        this.panelOpacityScale = panelOpacityScale
+        this.sliderTone = sliderTone
+        this.sliderTintEnabled = sliderTintEnabled
+        this.sliderOpacityScale = sliderOpacityScale
         // Repeated expand requests must not capture our own toned material.
         if (baseline != null) return
-        tone = amount
         val proxy = blurProxy(slider)
         baseline = if (proxy != null) {
-            NativeSurfacePreset.capture(Reflect.call(proxy, "getBlurConfig")!!)
+            val config = Reflect.call(proxy, "getBlurConfig")!!
+            NativeLiquidGlass.originalPreset(config) ?: NativeSurfacePreset.capture(config)
         } else if (DeviceProfile.current == DeviceProfile.ACE_6 && panelProxy != null) {
             legacyBaseline(slider, panelProxy)
         } else null
         progressDrawable(slider)?.let { drawable ->
             val progressProxy = Reflect.call(drawable, "getViewBlurProxy")!!
-            progressBaseline = NativeSurfacePreset.capture(Reflect.call(progressProxy, "getBlurConfig")!!)
-            ModuleDebugLog.i("GlassSoundbar", "Collapsed progress baseline: color=${Integer.toHexString(progressBaseline!!.color)} platform=${progressBaseline!!.platformMix}")
+            val config = Reflect.call(progressProxy, "getBlurConfig")!!
+            progressBaseline = NativeLiquidGlass.originalPreset(config) ?: NativeSurfacePreset.capture(config)
+            ModuleDebugLog.i(
+                "GlassSoundbar",
+                "Collapsed progress baseline: color=${Integer.toHexString(progressBaseline!!.color)} platform=${progressBaseline!!.platformMix}",
+            )
         }
         baseline?.let {
-            ModuleDebugLog.i("GlassSoundbar", "Collapsed surface baseline: radius=${it.radius} color=${Integer.toHexString(it.color)} platform=${it.platformMix} motion=${it.motionMix} tone=$tone")
+            ModuleDebugLog.i(
+                "GlassSoundbar",
+                "Collapsed surface baseline: radius=${it.radius} color=${Integer.toHexString(it.color)} platform=${it.platformMix} motion=${it.motionMix} panelTone=$panelTone panelTint=$panelTintEnabled sliderTone=$sliderTone sliderTint=$sliderTintEnabled",
+            )
         } ?: ModuleDebugLog.w("GlassSoundbar", "Collapsed surface has no supported blur material; retaining native surfaces")
     }
 
-    fun bindPanel(proxy: Any): Boolean = baseline?.let { bind(proxy, it, panel = true, role = "panel") } ?: false
+    fun bindPanel(
+        proxy: Any,
+        liquidGlass: Boolean = false,
+        glassStyle: LiquidGlassStyle = LiquidGlassStyle.IOS27,
+        panelTone: Float = this.panelTone,
+        panelTintEnabled: Boolean = this.panelTintEnabled,
+        panelOpacityScale: Float = this.panelOpacityScale,
+    ): Boolean = baseline?.let {
+        this.panelTone = panelTone
+        this.panelTintEnabled = panelTintEnabled
+        this.panelOpacityScale = panelOpacityScale
+        val untinted = !panelTintEnabled || panelOpacityScale <= 0.001f
+        val clearMix = if (liquidGlass || untinted) clearMixConfig(proxy.javaClass.classLoader) else null
+        bind(
+            proxy = proxy,
+            preset = it,
+            panel = true,
+            role = "panel",
+            liquidGlass = liquidGlass,
+            clearMix = clearMix,
+            glassStyle = glassStyle,
+            toneAmount = panelTone,
+            tintEnabled = panelTintEnabled,
+            adjustSlider = false,
+            opacityScale = panelOpacityScale,
+        )
+    } ?: false
 
-    fun bindSlider(slider: View) {
+    fun bindSlider(slider: View, liquidGlass: Boolean = false, settings: PanelSettings? = null) {
+        if (liquidGlass && settings != null) {
+            NativeLiquidGlass.attachSlider(slider, settings)
+            return
+        }
         val preset = baseline ?: return
-        autoBlur(slider)?.let { bindDrawable(it, preset, "slider") }
+        val sTone = settings?.sliderToneFor(slider.context) ?: sliderTone
+        val sTintEnabled = settings?.sliderTintEnabled() ?: sliderTintEnabled
+        val sOpacity = settings?.sliderTintAlphaScale() ?: sliderOpacityScale
+        sliderTone = sTone
+        sliderTintEnabled = sTintEnabled
+        sliderOpacityScale = sOpacity
+        val untinted = !sTintEnabled || sOpacity <= 0.001f
+        val clearMix = if (untinted) clearMixConfig(slider.javaClass.classLoader) else null
+        autoBlur(slider)?.let { drawable ->
+            bindDrawable(
+                drawable = drawable,
+                preset = preset,
+                role = "slider",
+                toneAmount = sTone,
+                tintEnabled = sTintEnabled,
+                clearMix = clearMix,
+                adjustSlider = true,
+                opacityScale = sOpacity,
+            )
+        }
         progressBaseline?.let { progress ->
-            progressDrawable(slider)?.let { bindDrawable(it, progress, "progress") }
+            progressDrawable(slider)?.let { drawable ->
+                bindDrawable(
+                    drawable = drawable,
+                    preset = progress,
+                    role = "progress",
+                    toneAmount = 0f,
+                    tintEnabled = true,
+                    clearMix = null,
+                    adjustSlider = false,
+                )
+            }
         }
     }
 
-    private fun bindDrawable(drawable: Drawable, preset: NativeSurfacePreset, role: String) {
-        val proxy = Reflect.call(drawable, "getViewBlurProxy")!!
-        backgrounds[drawable] = Reflect.call(proxy, "getBlurConfig")!!
-        bind(proxy, preset, panel = false, role = role)
+    fun bindButton(button: View, settings: PanelSettings) {
+        if (settings.liquidGlassMaterial) {
+            NativeLiquidGlass.attachButton(button, settings)
+            return
+        }
+        val drawable = autoBlur(button) ?: return
+        val proxy = Reflect.call(drawable, "getViewBlurProxy") ?: return
+        val config = Reflect.call(proxy, "getBlurConfig") ?: return
+        val preset = buttonBaselines.getOrPut(config) {
+            NativeLiquidGlass.originalPreset(config) ?: NativeSurfacePreset.capture(config)
+        }
+        val sTone = settings.sliderToneFor(button.context)
+        val sTintEnabled = settings.sliderTintEnabled()
+        val sOpacity = settings.sliderTintAlphaScale()
+        sliderTone = sTone
+        sliderTintEnabled = sTintEnabled
+        sliderOpacityScale = sOpacity
+        val untinted = !sTintEnabled || sOpacity <= 0.001f
+        val clearMix = if (untinted) clearMixConfig(button.javaClass.classLoader) else null
+        bindDrawable(
+            drawable = drawable,
+            preset = preset,
+            role = "button",
+            toneAmount = sTone,
+            tintEnabled = sTintEnabled,
+            clearMix = clearMix,
+            adjustSlider = true,
+            opacityScale = sOpacity,
+        )
     }
 
-    private fun bind(proxy: Any, preset: NativeSurfacePreset, panel: Boolean, role: String): Boolean {
-        val config = Reflect.call(proxy, "getBlurConfig")!!
-        if (bindings.containsKey(config)) return true
-        NativePanelTone.restore(config)
-        val surface = NativePanelSurface(config)
-        surface.setPreset(preset, tone, panel)
-        bindings[config] = Binding(proxy, surface)
-        ModuleDebugLog.i("GlassSoundbar", "Surface bound: role=$role config=${System.identityHashCode(config)} mix=${System.identityHashCode(Reflect.call(config, "getPlatformMixConfig"))} tone=${if (panel) tone else 0f} color=${Integer.toHexString(Reflect.call(config, "getBlurColor") as Int)}")
+    fun syncCollapsedSliders(native: Any, settings: PanelSettings) {
+        if (!settings.enabled || settings.liquidGlassMaterial) {
+            if (!settings.enabled) restore()
+            return
+        }
+        val root = Reflect.fieldOrNull(native, "mDialogView") as? View ?: return
+        val sTone = settings.sliderToneFor(root.context)
+        val sTint = settings.sliderTintEnabled()
+        val sOpacity = settings.sliderTintAlphaScale()
+        if (sTint && kotlin.math.abs(sTone) <= 0.001f && kotlin.math.abs(sOpacity - 1f) <= 0.001f) {
+            if (NativePanelLayout.activeRoot == null) restore()
+            return
+        }
+        runCatching {
+            val interactor = Reflect.fieldOrNull(native, "volumeInteractor")
+            val adapter = Reflect.fieldOrNull(native, "volumeListAdapter")
+            val rows = (listOfNotNull(interactor?.let { Reflect.call(it, "getActiveRow") }) +
+                ((adapter?.let { Reflect.call(it, "getSideShowList") } as? List<*>) ?: emptyList<Any?>()))
+                .filterNotNull()
+                .distinct()
+            val sliders = rows.mapNotNull { Reflect.call(it, "getSlider") as? View }
+            val first = sliders.firstOrNull { it.background != null }
+            if (first != null) {
+                if (!hasBaseline()) {
+                    capture(
+                        slider = first,
+                        panelTone = settings.panelToneFor(root.context),
+                        panelProxy = null,
+                        panelTintEnabled = settings.panelTintEnabled(),
+                        sliderTone = sTone,
+                        sliderTintEnabled = sTint,
+                        panelOpacityScale = settings.panelTintAlphaScale(),
+                        sliderOpacityScale = sOpacity,
+                    )
+                } else {
+                    sliderTone = sTone
+                    sliderTintEnabled = sTint
+                    sliderOpacityScale = sOpacity
+                }
+                sliders.forEach { bindSlider(it, liquidGlass = false, settings = settings) }
+            }
+            val buttons = buildList {
+                (Reflect.fieldOrNull(native, "mMoreRowStreamLl") as? View)?.let(::add)
+                (Reflect.fieldOrNull(native, "mAppVolumeAdjustFl") as? View)?.let(::add)
+                addAll(NativeActions.actionFrames(native))
+            }.distinct()
+            buttons.forEach { bindButton(it, settings) }
+        }.onFailure { ModuleDebugLog.w("GlassSoundbar", "Collapsed native slider surface sync failed", it) }
+    }
+
+    private fun bindDrawable(
+        drawable: Drawable,
+        preset: NativeSurfacePreset,
+        role: String,
+        toneAmount: Float,
+        tintEnabled: Boolean,
+        clearMix: Any?,
+        adjustSlider: Boolean,
+        opacityScale: Float = 1f,
+    ) {
+        val proxy = Reflect.call(drawable, "getViewBlurProxy") ?: return
+        val config = Reflect.call(proxy, "getBlurConfig") ?: return
+        backgrounds[drawable] = config
+        bind(
+            proxy = proxy,
+            preset = preset,
+            panel = false,
+            role = role,
+            liquidGlass = false,
+            clearMix = clearMix,
+            glassStyle = LiquidGlassStyle.IOS27,
+            toneAmount = toneAmount,
+            tintEnabled = tintEnabled,
+            adjustSlider = adjustSlider,
+            opacityScale = opacityScale,
+        )
+    }
+
+    private fun bind(
+        proxy: Any,
+        preset: NativeSurfacePreset,
+        panel: Boolean,
+        role: String,
+        liquidGlass: Boolean = false,
+        clearMix: Any? = null,
+        glassStyle: LiquidGlassStyle = LiquidGlassStyle.IOS27,
+        toneAmount: Float = panelTone,
+        tintEnabled: Boolean = true,
+        adjustSlider: Boolean = false,
+        opacityScale: Float = 1f,
+    ): Boolean {
+        val config = Reflect.call(proxy, "getBlurConfig") ?: return false
+        val surface = bindings.getOrPut(config) {
+            NativePanelTone.restore(config)
+            Binding(proxy, NativePanelSurface(config))
+        }.surface
+        surface.setPreset(
+            baseline = preset,
+            amount = toneAmount,
+            panel = panel,
+            liquidGlass = liquidGlass,
+            clearMix = clearMix,
+            glassStyle = glassStyle,
+            tintEnabled = tintEnabled,
+            adjustSlider = adjustSlider,
+            opacityScale = opacityScale,
+        )
+        val untinted = !liquidGlass && (!tintEnabled || opacityScale <= 0.001f)
+        untintedConfigs[config] = untinted
+        if (untinted) {
+            NativeLiquidGlass.clearProxyBlendParamsOnly(proxy)
+        }
+        ModuleDebugLog.i(
+            "GlassSoundbar",
+            "Surface bound: role=$role liquidGlass=$liquidGlass tintEnabled=$tintEnabled config=${System.identityHashCode(config)} mix=${System.identityHashCode(Reflect.call(config, "getPlatformMixConfig"))} tone=$toneAmount color=${Integer.toHexString(Reflect.call(config, "getBlurColor") as Int)}",
+        )
         Reflect.call(proxy, "applyBlurConfig")
         return true
     }
 
+    private fun clearMixConfig(loader: ClassLoader?): Any? = runCatching {
+        Class.forName("com.oplusos.systemui.common.blurability.BlurMixConfig\$None", false, loader)
+            .getField("INSTANCE")
+            .get(null)
+    }.getOrNull()
+
     fun restoreAfterNativeRefresh(config: Any): Boolean {
         val binding = bindings[config] ?: return false
         binding.surface.apply()
+        if (untintedConfigs[config] == true) {
+            NativeLiquidGlass.clearProxyBlendParamsOnly(binding.proxy)
+        }
         return true
     }
 
@@ -84,14 +319,19 @@ internal object NativeVolumeSurface {
         val binding = bindings[config] ?: return
         // Reuse prepared mixes instead of cloning shader layers on every animation frame.
         if (binding.surface.apply()) Reflect.call(binding.proxy, "applyBlurConfig")
+        if (untintedConfigs[config] == true) {
+            NativeLiquidGlass.clearProxyBlendParamsOnly(binding.proxy)
+        }
     }
 
     fun restore() {
         backgrounds.clear()
+        untintedConfigs.clear()
         val saved = bindings.values.toList()
         bindings.clear()
         baseline = null
         progressBaseline = null
+        buttonBaselines.clear()
         panelTint = null
         saved.forEach {
             it.surface.restore()
@@ -142,5 +382,4 @@ internal object NativeVolumeSurface {
             radius = radius, motionRadius = panel.motionRadius?.let { radius }, color = 0, motionMix = mix,
         )
     }
-
 }

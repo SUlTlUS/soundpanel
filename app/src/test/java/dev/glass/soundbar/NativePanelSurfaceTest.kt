@@ -202,4 +202,64 @@ class NativePanelSurfaceTest {
         assertEquals(0x4D595959, secondMix.foregroundShaderParam.bottomLayerColor)
         assertTrue((panelMix.foregroundShaderParam.bottomLayerColor and 255) < 89)
     }
+
+    class TypedMotionConfig {
+        var blurRadius = 230
+        var blurColor = 0x80446688.toInt()
+        var platformMixConfig: Any = Any()
+        var motionBlurMixConfig: NativePanelToneTest.BlurMixSingle? =
+            NativePanelToneTest.BlurMixSingle(NativePanelToneTest.MixColor(0, 0x44FFFFFF, 0))
+        var motionBlurRadius = 180
+    }
+
+    @Test fun liquidGlassMaterialAppliesCrispBlurClearMixAndRestoresOriginals() {
+        val clearMix = Any()
+        val baseline = NativeSurfacePreset.capture(Config().apply { blurRadius = 230; motionBlurRadius = 180 })
+        val panel = TypedMotionConfig()
+        val original = NativeSurfacePreset.capture(panel)
+        val surface = NativePanelSurface(panel)
+        surface.setPreset(baseline, amount = 0.5f, panel = true, liquidGlass = true, clearMix = clearMix, glassStyle = LiquidGlassStyle.IOS27)
+        assertEquals(LiquidGlassParams.blurRadius(LiquidGlassSurfaceRole.PANEL, LiquidGlassStyle.IOS27), panel.blurRadius)
+        assertEquals(LiquidGlassParams.blurRadius(LiquidGlassSurfaceRole.PANEL, LiquidGlassStyle.IOS27), panel.motionBlurRadius)
+        surface.setPreset(baseline, amount = 0.5f, panel = true, liquidGlass = true, clearMix = clearMix, glassStyle = LiquidGlassStyle.IOS26)
+        assertEquals(LiquidGlassParams.blurRadius(LiquidGlassSurfaceRole.PANEL, LiquidGlassStyle.IOS26), panel.blurRadius)
+        assertEquals(0, panel.blurColor)
+        assertSame(clearMix, panel.platformMixConfig)
+        assertNull(panel.motionBlurMixConfig)
+        surface.restore()
+        assertEquals(original, NativeSurfacePreset.capture(panel))
+    }
+
+    @Test fun nativeUntintedAndAdjustedSliderPresetsModifyOnlyRequestedTargetsAndRestore() {
+        val clearMix = Any()
+        val mix = NativePanelToneTest.BlurMixMultiWithShader(
+            NativePanelToneTest.MixColorWithShader(5, 0x66AAAAAA, 3, 0x88CCCCCC.toInt()),
+            NativePanelToneTest.MixColorWithShader(0, 0, 0, 0),
+            1f, false, 0,
+        )
+        val baseline = NativeSurfacePreset.capture(TypedMotionConfig().apply {
+            blurRadius = 230
+            motionBlurRadius = 180
+            platformMixConfig = mix
+        })
+        val panel = TypedMotionConfig()
+        val originalPanel = NativeSurfacePreset.capture(panel)
+        val panelSurface = NativePanelSurface(panel)
+        panelSurface.setPreset(baseline, amount = -0.8f, panel = true, liquidGlass = false, clearMix = clearMix, tintEnabled = false)
+        assertEquals(230, panel.blurRadius)
+        assertEquals(0, panel.blurColor)
+        assertSame(clearMix, panel.platformMixConfig)
+        assertNull(panel.motionBlurMixConfig)
+        panelSurface.restore()
+        assertEquals(originalPanel, NativeSurfacePreset.capture(panel))
+
+        val slider = TypedMotionConfig()
+        val originalSlider = NativeSurfacePreset.capture(slider)
+        val sliderSurface = NativePanelSurface(slider)
+        sliderSurface.setPreset(baseline, amount = -0.8f, panel = false, adjustSlider = true, tintEnabled = true)
+        val adjustedMix = slider.platformMixConfig as NativePanelToneTest.BlurMixMultiWithShader
+        assertTrue((adjustedMix.foregroundShaderParam.topLayerColor and 255) < (mix.foregroundShaderParam.topLayerColor and 255))
+        sliderSurface.restore()
+        assertEquals(originalSlider, NativeSurfacePreset.capture(slider))
+    }
 }

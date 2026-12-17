@@ -21,12 +21,35 @@ internal object LauncherIcon {
 }
 
 internal object AppAppearance {
-    fun liquidGlass(context: Context): Boolean =
-        context.getSharedPreferences("appearance", Context.MODE_PRIVATE).getBoolean("liquid_glass", true)
+    private const val PREF_NAME = "appearance"
+    private const val KEY_LIQUID_GLASS = "liquid_glass"
+    private const val KEY_APP_MATERIAL = "app_material"
+
+    fun material(context: Context): MaterialStyle {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val saved = prefs.getString(KEY_APP_MATERIAL, null)
+        if (saved != null) return MaterialStyle.fromKey(saved)
+        return if (prefs.getBoolean(KEY_LIQUID_GLASS, true)) {
+            MaterialStyle.IOS_27
+        } else {
+            MaterialStyle.COLOR_OS_17
+        }
+    }
+
+    fun setMaterial(context: Context, style: MaterialStyle) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_APP_MATERIAL, style.key)
+            .putBoolean(KEY_LIQUID_GLASS, style != MaterialStyle.COLOR_OS_17)
+            .apply()
+    }
+
+    fun liquidGlass(context: Context): Boolean = material(context) != MaterialStyle.COLOR_OS_17
 
     fun setLiquidGlass(context: Context, enabled: Boolean) {
-        context.getSharedPreferences("appearance", Context.MODE_PRIVATE).edit()
-            .putBoolean("liquid_glass", enabled).apply()
+        setMaterial(
+            context,
+            if (enabled) MaterialStyle.IOS_27 else MaterialStyle.COLOR_OS_17,
+        )
     }
 }
 

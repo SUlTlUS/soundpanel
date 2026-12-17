@@ -10,9 +10,28 @@ import com.zeaze.tianyinwallpaper.backdrop.Backdrop
 import com.zeaze.tianyinwallpaper.backdrop.backdrops.LayerBackdrop
 import com.zeaze.tianyinwallpaper.backdrop.backdrops.rememberCanvasBackdrop
 import dev.liquidglass.GlassBackdropProvider
+import dev.liquidglass.GlassBottomSheet
+import dev.liquidglass.GlassSheetSpec
+import dev.liquidglass.GlassTheme
+import dev.liquidglass.GlassHighlightScope
+import dev.liquidglass.currentGlassHighlight
+import dev.liquidglass.ios27.LocalIos27PageColors
+
 import dev.liquidglass.GlassModal
 import dev.liquidglass.GlassModalSurface
 import dev.liquidglass.GlassModalTransition
+
+/** Same provider stack as the framework sample's Ios26ModalScope, used by the synced picker sheet. */
+@Composable
+internal fun Ios26ModalScope(backdrop: Backdrop?, dark: Boolean, content: @Composable () -> Unit) {
+    val colors = LocalIos27PageColors.current
+    val fallback = rememberCanvasBackdrop { drawRect(colors.page) }
+    GlassTheme(darkTheme = dark, accentColor = colors.accent) {
+        GlassBackdropProvider(backdrop ?: fallback) {
+            GlassHighlightScope(currentGlassHighlight(), content)
+        }
+    }
+}
 
 /** The framework owns motion, focus, back handling and material; the app owns geometry and data. */
 @Composable
@@ -30,10 +49,33 @@ internal fun SettingsModalLayer(
     exportedBackdrop: LayerBackdrop? = null,
     solidColor: Color? = null,
     exportPaintedSurface: Boolean = false,
+    /** Non-null: adaptive detent sheet (fits content, float inset collapses near the top detent). */
+    sheetSpec: GlassSheetSpec? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val native = LocalSettingsAppearance.current.native
+    if (native != null) {
+        NativeCouiBottomSheet(
+            visible = visible,
+            onDismissRequest = onDismissRequest,
+            modifier = panelModifier,
+            content = content,
+        )
+        return
+    }
     val fallback = rememberCanvasBackdrop { drawRect(solidColor ?: Color.Transparent) }
     GlassBackdropProvider(backdrop ?: fallback) {
+        if (sheetSpec != null) {
+            GlassBottomSheet(
+                visible = visible, onDismissRequest = onDismissRequest,
+                modifier = modifier, dark = dark, title = description,
+                scrimColor = scrimColor, sheetSpec = sheetSpec,
+                exportedBackdrop = exportedBackdrop, solidColor = solidColor,
+                exportPaintedSurface = exportPaintedSurface,
+                panelModifier = panelModifier, content = content,
+            )
+            return@GlassBackdropProvider
+        }
         GlassModal(
             visible = visible, dark = dark, title = description,
             onDismissRequest = onDismissRequest,

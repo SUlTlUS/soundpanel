@@ -52,6 +52,11 @@ internal object NativeActions {
 
     fun isAddedNativeButton(view: Any?): Boolean = view is View && nativeButtons.containsKey(view)
 
+    fun actionFrames(native: Any): List<View> {
+        val container = Reflect.field(native, "mMoreRowStreamLl") as? ViewGroup ?: return emptyList()
+        return controls[container]?.actions?.map { it.frame } ?: emptyList()
+    }
+
     fun materialHosts(native: Any, stock: List<View>): List<View> {
         val container = Reflect.field(native, "mMoreRowStreamLl") as? ViewGroup ?: return stock
         val item = controls[container] ?: return stock
@@ -137,6 +142,18 @@ internal object NativeActions {
             }.onFailure { ModuleDebugLog.e("GlassSoundbar", "Side accessory material binding failed", it) }
         }
         applyStockVisualState(item)
+        runCatching {
+            val appAdjust = Reflect.fieldOrNull(native, "mAppVolumeAdjustFl") as? View
+            if (settings.enabled && settings.liquidGlassMaterial) {
+                item.actions.forEach { action -> NativeLiquidGlass.attachButton(action.frame, settings) }
+                NativeLiquidGlass.attachButton(container, settings)
+                appAdjust?.let { NativeLiquidGlass.attachButton(it, settings) }
+            } else {
+                item.actions.forEach { action -> NativeLiquidGlass.detachView(action.frame) }
+                NativeLiquidGlass.detachView(container)
+                appAdjust?.let { NativeLiquidGlass.detachView(it) }
+            }
+        }.onFailure { ModuleDebugLog.e("GlassSoundbar", "Side accessory LiquidGlass attach failed", it) }
         startStockVisualSync(item)
         if (continuing) {
             ModuleDebugLog.i("GlassSoundbar", "Collapsed actions refreshed without remount")
@@ -174,6 +191,7 @@ internal object NativeActions {
             action.frame.translationX = 0f
             action.frame.translationY = 0f
             action.frame.visibility = View.GONE
+            NativeLiquidGlass.detachView(action.frame)
             if (DeviceProfile.current == DeviceProfile.ONEPLUS_15) {
                 runCatching {
                     val helper = Reflect.field(native, "blurHostHelper")!!
@@ -259,6 +277,7 @@ internal object NativeActions {
             if (item.dismissing) return
             refresh(item)
             applyStockVisualState(item)
+
         }
     }
 
@@ -444,7 +463,7 @@ internal object NativeActions {
         root.requestApplyInsets()
         root.requestLayout()
         root.invalidate()
-        (root.rootView as? View)?.let { decor ->
+        root.rootView?.let { decor ->
             decor.requestApplyInsets()
             decor.requestLayout()
             decor.invalidate()

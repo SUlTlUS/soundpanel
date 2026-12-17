@@ -54,7 +54,7 @@ class VolumeIconColorsTest {
         lateinit var editor: SharedPreferences.Editor
         editor = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences.Editor::class.java)) { _, method, args ->
             when (method.name) {
-                "putInt", "putFloat", "putBoolean" -> { values[args!![0] as String] = args[1]; editor }
+                "putInt", "putFloat", "putBoolean", "putString" -> { values[args!![0] as String] = args[1]; editor }
                 "remove" -> { values.remove(args!![0] as String); editor }
                 "commit" -> true
                 else -> error("Unexpected editor call: ${method.name}")

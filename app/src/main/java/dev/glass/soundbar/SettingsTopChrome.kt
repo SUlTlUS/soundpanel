@@ -3,29 +3,37 @@ package dev.glass.soundbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.zeaze.tianyinwallpaper.backdrop.backdrops.rememberCanvasBackdrop
 import com.zeaze.tianyinwallpaper.backdrop.backdrops.rememberLayerBackdrop
 import com.zeaze.tianyinwallpaper.backdrop.backdrops.layerBackdrop
 import com.zeaze.tianyinwallpaper.backdrop.Backdrop
+import com.zeaze.tianyinwallpaper.backdrop.drawPlainBackdrop
+import com.zeaze.tianyinwallpaper.backdrop.effects.blur
+import com.zeaze.tianyinwallpaper.backdrop.effects.runtimeShaderEffect
 import com.zeaze.tianyinwallpaper.ui.commom.ProgressiveBlurContent
 import dev.liquidglass.ios27.Ios27Tokens
 import dev.liquidglass.ios27.Ios27AndroidDesignBehavior
@@ -47,38 +55,37 @@ internal fun SettingsPageScaffold(
     content: @Composable BoxScope.(topPadding: Dp) -> Unit,
 ) {
     val colors = LocalIos27PageColors.current
-    val backdrop = rememberLayerBackdrop { drawRect(colors.page); drawContent() }
-    val systemDensity = LocalDensity.current
-    val topInsetPx = with(systemDensity) {
-        WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding().toPx()
+    val native = LocalSettingsAppearance.current.native != null
+    val backdrop: Backdrop
+    val source: Modifier
+    if (native) {
+        backdrop = rememberCanvasBackdrop { drawRect(colors.page) }
+        source = Modifier
+    } else {
+        val layerBackdrop = rememberLayerBackdrop { drawRect(colors.page); drawContent() }
+        backdrop = layerBackdrop
+        source = Modifier.layerBackdrop(layerBackdrop)
     }
-    BoxWithConstraints(
+    val systemDensity = LocalDensity.current
+    val topInset = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+    Box(
         Modifier.fillMaxSize().background(colors.page)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
     ) {
-        // Compute from system dp before entering the scaled page density.
-        val native = LocalSettingsAppearance.current.native != null
-        val scale = if (native) 1f else (minOf(maxWidth.value, maxHeight.value) / 402f).coerceIn(0.85f, 1f)
-        val pageDensity = Density(systemDensity.density * scale, systemDensity.fontScale)
-        Ios27AndroidDesignBehavior(pageDensity) {
-            val topInset = with(pageDensity) { topInsetPx.toDp() }
+        Ios27AndroidDesignBehavior(systemDensity) {
             Box(Modifier.fillMaxSize()) {
-                if (native) Box(Modifier.fillMaxSize().layerBackdrop(backdrop).background(colors.page))
-                val source = if (native) Modifier else Modifier.layerBackdrop(backdrop)
                 Box(Modifier.fillMaxSize().background(colors.page).then(source)) {
                     content(topInset + Ios27Tokens.CompactHeaderHeight.dp)
                 }
                 // Sibling overlays stay outside the recorder to avoid sampling themselves.
-                ProgressiveBlurContent(
+                SettingsTopProgressiveBlur(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
-                    backdrop = backdrop,
+                    backdrop = if (native) null else backdrop,
+                    scrollState = scrollState,
                     isLightTheme = !dark,
-                    strength = 1f,
-                    visibility = (scrollState.value / with(pageDensity) { 30.dp.toPx() }).coerceIn(0f, 1f),
                     surfaceColor = colors.page,
                     // The title scrolls with content; only the safe inset is fixed.
                     appBarHeight = topInset,
-                    scrollDriven = true,
                 )
                 SettingsTabBar(
                     selectedTabIndex = selectedTabIndex,
@@ -87,7 +94,7 @@ internal fun SettingsPageScaffold(
                     backdrop = backdrop,
                     isLightTheme = !dark,
                     // COUI's 88dp host already centers the 56dp bar with 16dp below it.
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (native) 0.dp else 16.dp),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (native) 0.dp else 12.dp),
                 )
                 modalContent(backdrop)
             }
@@ -95,24 +102,77 @@ internal fun SettingsPageScaffold(
     }
 }
 
-internal val RestartIcon = ImageVector.Builder(
-    name = "RestartScope", defaultWidth = 24.dp, defaultHeight = 24.dp,
-    viewportWidth = 24f, viewportHeight = 24f,
-).apply {
-    path(fill = androidx.compose.ui.graphics.SolidColor(androidx.compose.ui.graphics.Color.Black)) {
-        moveTo(17.65f, 6.35f)
-        curveTo(16.2f, 4.9f, 14.21f, 4f, 12f, 4f)
-        curveTo(7.58f, 4f, 4f, 7.58f, 4f, 12f)
-        curveTo(4f, 16.42f, 7.58f, 20f, 12f, 20f)
-        curveTo(15.73f, 20f, 18.84f, 17.45f, 19.73f, 14f)
-        horizontalLineTo(17.65f)
-        curveTo(16.83f, 16.33f, 14.61f, 18f, 12f, 18f)
-        curveTo(8.69f, 18f, 6f, 15.31f, 6f, 12f)
-        curveTo(6f, 8.69f, 8.69f, 6f, 12f, 6f)
-        curveTo(13.66f, 6f, 15.14f, 6.69f, 16.22f, 7.78f)
-        lineTo(13f, 11f)
-        horizontalLineTo(20f)
-        verticalLineTo(4f)
-        close()
+private const val SoftwareProgressiveBlurMaskShader = """
+uniform shader content;
+uniform float2 size;
+uniform float solidEnd;
+
+half4 main(float2 coord) {
+    float edge = clamp(coord.y / max(size.y, 1.0), 0.0, 1.0);
+    float alpha = 1.0 - smoothstep(solidEnd, 1.0, edge);
+    return content.eval(coord) * alpha;
+}
+"""
+
+@Composable
+internal fun SettingsTopProgressiveBlur(
+    backdrop: Backdrop?,
+    scrollState: ScrollState,
+    isLightTheme: Boolean,
+    surfaceColor: Color,
+    appBarHeight: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val fadeDistancePx = with(LocalDensity.current) { 30.dp.toPx() }
+    if (LocalSettingsAppearance.current.native != null) {
+        val visibility by remember(scrollState, fadeDistancePx) {
+            derivedStateOf { (scrollState.value / fadeDistancePx).coerceIn(0f, 1f) }
+        }
+        ProgressiveBlurContent(
+            modifier = modifier,
+            backdrop = backdrop,
+            isLightTheme = isLightTheme,
+            strength = 1f,
+            visibility = visibility,
+            surfaceColor = surfaceColor,
+            appBarHeight = appBarHeight + 16.dp,
+            scrollDriven = true,
+        )
+        return
     }
-}.build()
+    if (backdrop == null) return
+    val totalHeight = appBarHeight + 64.dp
+    val solidFraction = (appBarHeight / totalHeight).coerceIn(0.25f, 0.55f) * 0.8f
+    val topScrim = if (isLightTheme) 0.55f else 0.45f
+    val midScrim = if (isLightTheme) 0.22f else 0.16f
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                alpha = (scrollState.value / fadeDistancePx).coerceIn(0f, 1f)
+            }
+            .drawPlainBackdrop(
+                backdrop = backdrop,
+                shape = { RectangleShape },
+                effects = {
+                    blur(20.dp.toPx())
+                    runtimeShaderEffect(
+                        key = "AlphaMask",
+                        shaderString = SoftwareProgressiveBlurMaskShader,
+                        uniformShaderName = "content",
+                    ) {
+                        setFloatUniform("size", size.width, size.height)
+                        setFloatUniform("solidEnd", solidFraction)
+                    }
+                },
+            )
+            .background(
+                Brush.verticalGradient(
+                    0.0f to surfaceColor.copy(alpha = topScrim),
+                    0.55f to surfaceColor.copy(alpha = midScrim),
+                    1.0f to Color.Transparent,
+                ),
+            )
+            .height(totalHeight)
+            .fillMaxWidth(),
+    )
+}

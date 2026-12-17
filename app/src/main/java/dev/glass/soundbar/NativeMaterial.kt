@@ -31,7 +31,16 @@ internal object NativeMaterial {
         var originalBackground: Drawable?, var panelBackground: PanelBackgroundDrawable?,
     )
     private val foregrounds = WeakHashMap<View, ForegroundState>()
-    private class StrokeFade(val proxy: Any, val config: Any, val platformStroke: NativePanelStroke?, val highlightEnabled: Boolean) {
+    private class StrokeFade(
+        val proxy: Any,
+        val config: Any,
+        val platformStroke: NativePanelStroke?,
+        val highlightEnabled: Boolean,
+        val radius: Float,
+        val liquidGlass: Boolean,
+        val tone: Float,
+        val tintEnabled: Boolean,
+    ) {
         var amount = 1f
         val shaderModes = IdentityHashMap<Any, Boolean>()
         var renderStatus: String? = null
@@ -39,6 +48,7 @@ internal object NativeMaterial {
     }
     private val strokeFades = WeakHashMap<View, StrokeFade>()
     private val drawingFade = ThreadLocal<StrokeFade?>()
+    private val drawingUntintedSlider = ThreadLocal<Boolean?>()
 
     private class PanelStrokeDrawable(
         private val renderer: Any,
@@ -73,10 +83,22 @@ internal object NativeMaterial {
         override fun getAlpha(): Int = opacity
         override fun setColorFilter(colorFilter: ColorFilter?) = Unit
         @Suppress("DEPRECATION")
+        @Deprecated("Deprecated in Java")
         override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
     // Both paths use the ROM renderer and native stroke parameters.
-    fun apply(proxy: Any, root: View, radius: Float, highlightEnabled: Boolean = true) {
+    fun apply(
+        proxy: Any,
+        root: View,
+        radius: Float,
+        highlightEnabled: Boolean = true,
+        liquidGlass: Boolean = false,
+        tone: Float = 0f,
+        glassStyle: LiquidGlassStyle = LiquidGlassStyle.IOS27,
+        tintEnabled: Boolean = true,
+        dispersion: Float = PanelSettings.DEFAULT_DISPERSION,
+        opacityScale: Float = 1f,
+    ) {
         resetMotionOpacity(root)
         val config = Reflect.call(proxy, "getBlurConfig")!!
         if (DeviceProfile.current == DeviceProfile.ONEPLUS_15) {
@@ -94,25 +116,54 @@ internal object NativeMaterial {
             Reflect.call(config, "setCornerRadius", radius)
             Reflect.call(config, "setEnableStaticBlurCorner", true)
             val night = root.resources.configuration.isNightModeActive
-            val lightType = Class.forName("com.oplusos.systemui.common.util.GradientStrokeLineAdapter", false, proxy.javaClass.classLoader)
+            if (liquidGlass) {
+                Reflect.call(config, "setGradientStrokeLineParam", null)
+                Reflect.call(config, "setOpticsParams", null)
+                Reflect.call(config, "setInnerShadowParams", null)
+                NativeLiquidGlass.clearProxyPlatformShader(proxy)
+                ModuleDebugLog.i("GlassSoundbar", "Panel uses LiquidGlass shader material: night=$night highlight=$highlightEnabled tone=$tone")
+            } else {
+                val lightType = Class.forName("com.oplusos.systemui.common.util.GradientStrokeLineAdapter", false, proxy.javaClass.classLoader)
             val light = lightType.getField("INSTANCE").get(null)!!
             // Keep QS button lighting; the collapsed volume background supplies depth/color.
             val template = Reflect.call(light, "getQSPluginBlurLightConfig", night, highlightEnabled)
             Reflect.call(light, "adaptStrokeLineParams", config, template)
             Reflect.call(light, "adaptStrokeCornerParams", config, radius, null, true)
-            ModuleDebugLog.i("GlassSoundbar", "Panel uses native QS button light: night=$night panelLight=$highlightEnabled stroke=${Reflect.call(config, "getGradientStrokeLineParam")}")
+                ModuleDebugLog.i("GlassSoundbar", "Panel uses native QS button light: night=$night panelLight=$highlightEnabled stroke=${Reflect.call(config, "getGradientStrokeLineParam")}")
+            }
         }
         if (DeviceProfile.current?.usesLegacyEdgeStroke == true) {
             applyEdgeStroke(root, radius, proxy.javaClass.classLoader)
         }
         val previous = strokeFades[root]
-        strokeFades[root] = StrokeFade(proxy, config, if (DeviceProfile.current == DeviceProfile.ONEPLUS_15) {
+        val platformStroke = if (!liquidGlass && DeviceProfile.current == DeviceProfile.ONEPLUS_15) {
             NativePanelStroke(config, highlightEnabled)
-        } else null, highlightEnabled).also {
+        } else null
+        strokeFades[root] = StrokeFade(proxy, config, platformStroke, highlightEnabled, radius, liquidGlass, tone, tintEnabled).also {
             if (previous?.proxy === proxy) it.shaderModes.putAll(previous.shaderModes)
-            if (!highlightEnabled) it.platformStroke?.restore(1f)
+            if (!highlightEnabled && !liquidGlass) it.platformStroke?.restore(1f)
         }
-        foregrounds[root]?.stroke?.alpha = if (highlightEnabled) 255 else 0
+        foregrounds[root]?.stroke?.alpha = if (!liquidGlass && highlightEnabled) 255 else 0
+        foregrounds[root]?.tint?.alpha = if (liquidGlass || !tintEnabled || opacityScale <= 0.001f) 0 else 255
+        if (!liquidGlass && (!tintEnabled || opacityScale <= 0.001f)) NativeLiquidGlass.clearProxyBlendParamsOnly(proxy)
+        val panelDrawable = foregrounds[root]?.originalBackground ?: root.background
+        if (liquidGlass && panelDrawable != null) {
+            NativeLiquidGlass.attach(
+                host = root,
+                drawable = panelDrawable,
+                role = LiquidGlassSurfaceRole.PANEL,
+                style = glassStyle,
+                tone = tone,
+                highlightEnabled = true,
+                tintEnabled = tintEnabled,
+                fixedRadius = radius,
+                manageConfig = false,
+                dispersion = dispersion,
+                opacityScale = opacityScale,
+            )
+        } else {
+            NativeLiquidGlass.detachView(root)
+        }
         ModuleDebugLog.i(
             "GlassSoundbar",
             "Native panel material preserved: profile=${DeviceProfile.current} blur=${Reflect.call(config, "getBlurRadius")}"
@@ -182,8 +233,8 @@ internal object NativeMaterial {
         val fade = strokeFades[root] ?: return
         val amount = (Reflect.call(fade.proxy, "getBlurAmount") as Float).coerceIn(0f, 1f)
         if (fade.amount == amount) return
-        foregrounds[root]?.stroke?.alpha = if (fade.highlightEnabled) (amount * 255f).roundToInt() else 0
-        foregrounds[root]?.tint?.alpha = (amount * 255f).roundToInt()
+        foregrounds[root]?.stroke?.alpha = if (!fade.liquidGlass && fade.highlightEnabled) (amount * 255f).roundToInt() else 0
+        foregrounds[root]?.tint?.alpha = if (fade.liquidGlass || !fade.tintEnabled) 0 else (amount * 255f).roundToInt()
         fade.platformStroke?.let {
             it.restore(amount)
             syncPlatformStroke(fade.proxy)
@@ -194,8 +245,8 @@ internal object NativeMaterial {
     fun resetMotionOpacity(root: View) {
         val fade = strokeFades[root] ?: return
         if (fade.amount == 1f) return
-        foregrounds[root]?.stroke?.alpha = if (fade.highlightEnabled) 255 else 0
-        foregrounds[root]?.tint?.alpha = 255
+        foregrounds[root]?.stroke?.alpha = if (!fade.liquidGlass && fade.highlightEnabled) 255 else 0
+        foregrounds[root]?.tint?.alpha = if (fade.liquidGlass || !fade.tintEnabled) 0 else 255
         fade.platformStroke?.let {
             it.restore(1f)
             syncPlatformStroke(fade.proxy)
@@ -205,6 +256,14 @@ internal object NativeMaterial {
 
     fun restoreAfterNativeRefresh(config: Any): Boolean {
         val fade = strokeFades.values.firstOrNull { it.config === config } ?: return false
+        if (fade.liquidGlass) {
+            Reflect.call(config, "setCornerRadius", fade.radius)
+            Reflect.call(config, "setEnableStaticBlurCorner", true)
+            Reflect.call(config, "setGradientStrokeLineParam", null)
+            Reflect.call(config, "setOpticsParams", null)
+            Reflect.call(config, "setInnerShadowParams", null)
+            return true
+        }
         val stroke = fade.platformStroke ?: return false
         val amount = (Reflect.call(fade.proxy, "getBlurAmount") as Float).coerceIn(0f, 1f)
         stroke.restore(amount)
@@ -212,18 +271,32 @@ internal object NativeMaterial {
         return true
     }
 
-    fun drawBackground(background: Drawable, original: () -> Any?): Any? {
-        if (DeviceProfile.current != DeviceProfile.ONEPLUS_15) return original()
-        val root = NativePanelLayout.activeRoot ?: return original()
-        if (root.background !== background) return original()
-        val fade = strokeFades[root] ?: return original()
-        val previous = drawingFade.get()
+    fun drawBackground(background: Drawable, canvas: Canvas, original: (Canvas) -> Any?): Any? {
+        if (NativeLiquidGlass.draw(background, canvas) { original(it) }) {
+            return null
+        }
+        val untintedSlider = NativeVolumeSurface.isUntintedDrawable(background)
+        val root = NativePanelLayout.activeRoot
+        val fade = if (root != null && (root.background === background || foregrounds[root]?.originalBackground === background)) {
+            strokeFades[root]
+        } else null
+        if (!untintedSlider && (fade == null || DeviceProfile.current != DeviceProfile.ONEPLUS_15)) {
+            return original(canvas)
+        }
+        val previousFade = drawingFade.get()
+        val previousUntinted = drawingUntintedSlider.get()
         drawingFade.set(fade)
-        return try { original() } finally { drawingFade.set(previous) }
+        drawingUntintedSlider.set(untintedSlider)
+        return try { original(canvas) } finally {
+            drawingFade.set(previousFade)
+            drawingUntintedSlider.set(previousUntinted)
+        }
     }
 
     /** The ROM has already selected and prepared this renderer; do not prepare it twice. */
     fun beforePlatformDraw(actual: Any, canvas: Canvas) {
+        if (NativeLiquidGlass.beforePlatformDraw(actual)) return
+        if (drawingUntintedSlider.get() == true) NativeLiquidGlass.clearPlatformBlendParamsOnly(actual)
         val fade = drawingFade.get() ?: return
         val stroke = fade.platformStroke ?: return
         if (fade.renderFailed) return
@@ -236,6 +309,7 @@ internal object NativeMaterial {
             fade.shaderModes.getOrPut(renderer) { Reflect.call(renderer, "getEnableShader") as Boolean }
             val amount = (Reflect.call(fade.proxy, "getBlurAmount") as Float).coerceIn(0f, 1f)
             stroke.applyTo(renderer, amount)
+            if (!fade.tintEnabled) NativeLiquidGlass.clearPlatformBlendParamsOnly(actual)
             fade.amount = amount
             val stage = when { amount <= 0f -> "hidden"; amount >= 0.99f -> "shown"; else -> "fading" }
             val status = "$stage:${System.identityHashCode(renderer)}"
@@ -251,6 +325,7 @@ internal object NativeMaterial {
     }
 
     fun detachEdgeStroke(root: View) {
+        NativeLiquidGlass.detachView(root)
         resetMotionOpacity(root)
         strokeFades.remove(root)?.shaderModes?.forEach { (renderer, enabled) ->
             Reflect.call(renderer, "setEnableBlurShader", enabled)

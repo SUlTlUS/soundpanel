@@ -8,16 +8,33 @@ internal data class NativeSurfacePreset(
     val motionMix: Any?,
     val motionRadius: Int?,
 ) {
-    fun toned(amount: Float, panel: Boolean): NativeSurfacePreset {
+    fun toned(amount: Float, panel: Boolean, opacityScale: Float = 1f): NativeSurfacePreset {
         // Slider backgrounds keep the native palette, with their own mutable shader cache.
         if (!panel) return adjusted(0f, copyMix = true)
-        return adjusted(PANEL_DEFAULT_SHADE).adjusted(panelAdjustment(amount), true)
+        return adjusted(PANEL_DEFAULT_SHADE).adjusted(panelAdjustment(amount), true, opacityScale = opacityScale)
     }
 
-    private fun adjusted(amount: Float, fade: Boolean? = null, copyMix: Boolean = false): NativeSurfacePreset = copy(
-        color = NativePanelTone.adjustColor(color, amount),
-        platformMix = NativePanelTone.adjustMix(platformMix, amount, fade, copyMix),
-        motionMix = NativePanelTone.adjustMix(motionMix, amount, copy = copyMix),
+    fun tonedSlider(amount: Float, opacityScale: Float = 1f): NativeSurfacePreset =
+        adjusted(panelAdjustment(amount), copyMix = true, opacityScale = opacityScale)
+
+    fun untinted(clearMix: Any?): NativeSurfacePreset = copy(
+        color = 0,
+        platformMix = clearMix ?: platformMix,
+        motionMix = null,
+    )
+
+    fun liquidGlass(clearMix: Any?, blurRadius: Int = LiquidGlassParams.BLUR_RADIUS): NativeSurfacePreset = copy(
+        radius = blurRadius,
+        color = 0,
+        platformMix = clearMix ?: platformMix,
+        motionMix = null,
+        motionRadius = motionRadius?.let { blurRadius },
+    )
+
+    private fun adjusted(amount: Float, fade: Boolean? = null, copyMix: Boolean = false, opacityScale: Float = 1f): NativeSurfacePreset = copy(
+        color = NativePanelTone.adjustColor(color, amount, opacityScale),
+        platformMix = NativePanelTone.adjustMix(platformMix, amount, fade, copyMix, opacityScale),
+        motionMix = NativePanelTone.adjustMix(motionMix, amount, copy = copyMix, opacityScale = opacityScale),
     )
 
     fun applyTo(config: Any): Boolean {
@@ -41,8 +58,8 @@ internal data class NativeSurfacePreset(
 
         fun panelAdjustment(amount: Float): Float = amount.coerceIn(-1f, 1f) * PANEL_ADJUSTMENT_RANGE
 
-        fun panelColor(color: Int, amount: Float): Int =
-            NativePanelTone.adjustColor(NativePanelTone.adjustColor(color, PANEL_DEFAULT_SHADE), panelAdjustment(amount))
+        fun panelColor(color: Int, amount: Float, opacityScale: Float = 1f): Int =
+            NativePanelTone.adjustColor(NativePanelTone.adjustColor(color, PANEL_DEFAULT_SHADE), panelAdjustment(amount), opacityScale)
 
         fun capture(config: Any) = NativeSurfacePreset(
             Reflect.call(config, "getBlurRadius") as Int,

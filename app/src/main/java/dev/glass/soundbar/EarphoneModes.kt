@@ -1,7 +1,7 @@
 package dev.glass.soundbar
 
 import android.content.Context
-import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothDevice
 import android.database.ContentObserver
 import android.net.Uri
@@ -118,7 +118,9 @@ internal class EarphoneModes(context: Context, private val changed: (State?) -> 
                 val identity = Binder.clearCallingIdentity()
                 try {
                     if (current.airpods) {
-                        val device = BluetoothAdapter.getDefaultAdapter().getRemoteDevice(current.address)
+                        val adapter = contextForToast.getSystemService(BluetoothManager::class.java)?.adapter
+                            ?: return@post
+                        val device = adapter.getRemoteDevice(current.address)
                         val native = oplusDevice(device)
                         // Same wear guard as MyDevices NoiseReductionCommand: ANC/adaptive
                         // require both ears, unless one-ear noise cancellation is enabled.
@@ -211,7 +213,8 @@ internal class EarphoneModes(context: Context, private val changed: (State?) -> 
     private fun activeAudioDevice(): BluetoothDevice? = runCatching {
         if (contextForToast.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED) return@runCatching null
-        val adapter = BluetoothAdapter.getDefaultAdapter() ?: return@runCatching null
+        val adapter = contextForToast.getSystemService(BluetoothManager::class.java)?.adapter
+            ?: return@runCatching null
         if (!adapter.isEnabled) return@runCatching null
         for (profile in listOf(2, 22, 1)) {
             val devices = Reflect.call(adapter, "getActiveDevices", profile) as? List<*>

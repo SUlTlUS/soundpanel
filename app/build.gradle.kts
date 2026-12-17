@@ -17,8 +17,8 @@ android {
         applicationId = "dev.glass.soundbar"
         minSdk = 33
         targetSdk = 36
-        versionCode = 87
-        versionName = "1.2.5"
+        versionCode = 88
+        versionName = "2.0.0"
     }
     signingConfigs {
         create("releaseDistribution") {
@@ -46,7 +46,7 @@ android {
     }
 }
 tasks.withType<KotlinCompile>().configureEach {
-    compilerOptions { jvmTarget.set(JvmTarget.JVM_21); freeCompilerArgs.add("-Xcontext-parameters") }
+    compilerOptions { jvmTarget.set(JvmTarget.JVM_21) }
 }
 dependencies {
     implementation("dev.liquidglass:liquidglass-ui:2.1.7")
